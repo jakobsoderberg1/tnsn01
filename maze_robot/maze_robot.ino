@@ -16,42 +16,6 @@
 #include "route.h"
 #include <EEPROM.h>
 
-// Defaults for settings that older config.h files may not have
-#ifndef LOOP_MS
-#define LOOP_MS 3               // control loop period in ms
-#endif
-#ifndef SIDE_LINE_READINGS
-#define SIDE_LINE_READINGS 3    // readings in a row before a side line counts
-#endif
-#ifndef DEBUG_PRINT
-#define DEBUG_PRINT false
-#endif
-#ifndef MAX_STEER
-#define MAX_STEER 60            // largest speed difference between the wheels when steering
-#endif
-#ifndef LEFT_MOTOR_REVERSED
-#define LEFT_MOTOR_REVERSED false
-#endif
-#ifndef RIGHT_MOTOR_REVERSED
-#define RIGHT_MOTOR_REVERSED false
-#endif
-#ifndef LINE_LOST_MS
-#define LINE_LOST_MS 40
-#endif
-#ifndef SENSOR_DOUBLE_READ
-#define SENSOR_DOUBLE_READ true
-#endif
-#ifndef START_PAUSED
-#define START_PAUSED false
-#endif
-#ifndef TELEMETRY_MS
-#define TELEMETRY_MS 50
-#endif
-#ifndef MANUAL_TIMEOUT_MS
-#define MANUAL_TIMEOUT_MS 300
-#endif
-
-
 // =====================================================================
 // RUN STATE (controlled from the debug dashboard, see dashboard/)
 // =====================================================================
@@ -62,10 +26,7 @@
 #define MODE_MANUAL      3
 #define MODE_MOTOR_TEST  4
 
-uint8_t mode = MOTOR_TEST            ? MODE_MOTOR_TEST
-             : SENSOR_TEST           ? MODE_SENSORS
-             : TEST_LINE_FOLLOW_ONLY ? MODE_LINE_TEST
-             :                         MODE_MAZE;
+uint8_t mode = START_MODE;
 
 bool paused = START_PAUSED;     // freeze the program (motors off) wherever it is
 bool abortRequested = false;    // mode change / reset: leave any running turn
@@ -110,7 +71,8 @@ void waitMs(unsigned long ms) {
 // MOTORS
 // =====================================================================
 
-// Your motors run "backwards": forward = pin1 LOW, PWM on pin2
+// speed > 0: pin1 LOW, PWM on pin2. speed < 0: the other way round.
+// Which of these is "forward" is set by LEFT/RIGHT_MOTOR_REVERSED.
 void setMotor(int pin1, int pin2, int speed) {
   speed = constrain(speed, -255, 255);
   if (speed > 0) {
@@ -164,13 +126,15 @@ int  raw[8];            // last analogRead values (for the dashboard)
 // so editing config.h always wins over old saved values.
 int threshold[8];
 extern int lineLostMs;
-const uint16_t EEPROM_MAGIC = 0x7E52;   // change when SavedThresholds changes
+extern int cornerForwardMs;
+const uint16_t EEPROM_MAGIC = 0x7E53;   // change when SavedThresholds changes
 
 struct SavedThresholds {
   uint16_t magic;
   int      configDefaults[8];   // THRESHOLD at the time of saving
   int      values[8];
   int      lineLostMs;
+  int      cornerForwardMs;
 };
 
 bool loadThresholds() {
@@ -181,6 +145,7 @@ bool loadThresholds() {
   for (int i = 0; i < 8; i++) if (saved.configDefaults[i] != THRESHOLD[i]) return false;
   for (int i = 0; i < 8; i++) threshold[i] = saved.values[i];
   if (saved.lineLostMs >= 0 && saved.lineLostMs <= 2000) lineLostMs = saved.lineLostMs;
+  if (saved.cornerForwardMs >= 0 && saved.cornerForwardMs <= 2000) cornerForwardMs = saved.cornerForwardMs;
   return true;
 }
 
@@ -189,10 +154,9 @@ void saveThresholds() {
   saved.magic = EEPROM_MAGIC;
   for (int i = 0; i < 8; i++) { saved.configDefaults[i] = THRESHOLD[i]; saved.values[i] = threshold[i]; }
   saved.lineLostMs = lineLostMs;
+  saved.cornerForwardMs = cornerForwardMs;
   EEPROM.put(0, saved);   // only writes bytes that changed
 }
-int  lastLineError = 0;
-
 // The QTR-8A outputs are too weak for the ADC to switch between them at full
 // speed, so a reading partly copies the previous sensor. Reading twice and
 // keeping the second gives the input time to settle.
@@ -210,6 +174,7 @@ void readSensors() {
 
 // Where is the line? -2500 = far left, 0 = centred, +2500 = far right.
 // Uses the six inner sensors.
+int lastLineError = 0;
 int lineError() {
   long weightedSum = 0;
   long total = 0;
@@ -232,6 +197,7 @@ bool lineGone = false;
 unsigned long lineGoneSince = 0;
 unsigned int lineBlips = 0;
 int lineLostMs = LINE_LOST_MS;          // adjustable from the dashboard
+int cornerForwardMs = CORNER_FORWARD_MS; // adjustable from the dashboard
 
 bool lineLost() {
   if (lineVisible()) {
@@ -244,17 +210,11 @@ bool lineLost() {
 }
 bool lineCentred() { return black[3] || black[4]; }
 
-// How many of sensors from..to see black
-int blackCount(int from, int to) {
-  int count = 0;
-  for (int i = from; i <= to; i++) if (black[i]) count++;
-  return count;
-}
-
-// A straight line covers at most 2-3 sensors. A side line (corner, T, cross)
-// covers 4 or more, so that is how we spot a node.
-bool sideLineSeen() { return blackCount(0, 7) >= 4; }
-bool sideLineIsLeft() { return blackCount(0, 3) >= blackCount(4, 7); }
+// A side line (corner, T, cross) = the 4 sensors on one side ALL see black.
+// A straight line (about 3 sensors wide) can never do that.
+bool sideLineLeft()   { return black[0] && black[1] && black[2] && black[3]; }
+bool sideLineRight()  { return black[4] && black[5] && black[6] && black[7]; }
+bool sideLineSeen()   { return sideLineLeft() || sideLineRight(); }
 
 
 // =====================================================================
@@ -285,17 +245,6 @@ void followLine() {
   int leftSpeed  = DRIVE_SPEED + correction;
   int rightSpeed = DRIVE_SPEED - correction;
   drive(leftSpeed, rightSpeed);
-
-  // Every 100 ms: what the sensors see and what the motors get
-  static unsigned long lastPrint = 0;
-  if (DEBUG_PRINT && millis() - lastPrint >= 100) {
-    lastPrint = millis();
-    Serial.print("sensors ");   printPattern();
-    Serial.print("  error ");   Serial.print(error);
-    Serial.print("  steer ");   Serial.print(correction);
-    Serial.print("  L ");       Serial.print(leftSpeed);
-    Serial.print("  R ");       Serial.println(rightSpeed);
-  }
 }
 
 // Turn on the spot until the next line is under the middle sensors
@@ -317,10 +266,12 @@ void spinUntilLine(bool turnLeft) {
   while (runMillis() - start < 3000 && !abortRequested) {
     debugService();
     readSensors();
-    if (lineCentred()) { found = true; break; }
+    // The new line sweeps in from the turn side. Stop when it reaches the
+    // middle sensor on the far side, so it ends up centred, not just touched.
+    if (turnLeft ? black[4] : black[3]) { found = true; break; }
   }
   stopMotors();
-  if (DEBUG_PRINT) Serial.println(found ? "   turn done, line found" : "   turn FAILED, no line found in 3 s");
+  if (!found) Serial.println("# turn FAILED, no line found in 3 s");
   lastError = 0;
   lastLineError = 0;
   lastCorrection = 0;
@@ -417,6 +368,21 @@ int itemsCarried = 0;
 int sideLineCount = 0;                  // to ignore single noisy readings
 unsigned long ignoreSideLinesUntil = 0; // right after a node, don't count it twice
 
+// The sensors are in front of the wheels. Drive on so the wheels, which
+// the robot spins around, stop on the node.
+void driveOntoNode() {
+  drive(DRIVE_SPEED, DRIVE_SPEED);
+  waitMs(cornerForwardMs);
+  stopMotors();
+}
+
+// Done with a node: forget old readings and don't detect it a second time
+void leaveNode() {
+  sideLineCount = 0;
+  lineGone = false;
+  ignoreSideLinesUntil = runMillis() + IGNORE_AFTER_TURN_MS;
+}
+
 void loadRoute() {
   for (int i = 0; i < ROUTE_LEN; i++) path[i] = pgm_read_byte(&ROUTE[i]);
   pathLength = ROUTE_LEN;
@@ -459,11 +425,8 @@ void nodeReached(bool deadEnd) {
   nodeEvent();                          // dashboard: maybe pause here, before the turn
 
   if (turnType != 0) {
-    if (!deadEnd) {                     // drive the wheels onto the node first
-      drive(DRIVE_SPEED, DRIVE_SPEED);
-      waitMs(CORNER_FORWARD_MS);
-    }
-    stopMotors();
+    if (deadEnd) stopMotors();          // already standing at the end of the line
+    else         driveOntoNode();
 
     if (turnType == 1) spinUntilLine(false);   // right
     if (turnType == 3) spinUntilLine(true);    // left
@@ -473,10 +436,7 @@ void nodeReached(bool deadEnd) {
       spinUntilLine(true);
     }
   }
-
-  sideLineCount = 0;
-  lineGone = false;
-  ignoreSideLinesUntil = runMillis() + IGNORE_AFTER_TURN_MS;
+  leaveNode();
 }
 
 void resetMaze() {
@@ -531,7 +491,7 @@ void mazeRun() {
 // TEST MODES
 // =====================================================================
 
-// SENSOR_TEST: motors off, prints raw readings, black pattern and line error
+// MODE_SENSORS: motors off, prints raw readings, black pattern and line error
 void printSensors() {
   readSensors();
   stopMotors();
@@ -547,7 +507,7 @@ void printSensors() {
   Serial.println(lastLineError);
 }
 
-// MOTOR_TEST: left wheel forward, then right wheel forward
+// MODE_MOTOR_TEST: left wheel forward, then right wheel forward
 void motorTest() {
   Serial.println("LEFT wheel should turn FORWARD");
   drive(150, 0);  waitMs(1500);  stopMotors();  waitMs(1000);
@@ -556,22 +516,18 @@ void motorTest() {
   drive(0, 150);  waitMs(1500);  stopMotors();  waitMs(2000);
 }
 
-// TEST_LINE_FOLLOW_ONLY: follow the line, turn LEFT at every corner/junction
+// MODE_LINE_TEST: follow the line, turn LEFT at every corner/junction
 void testLineFollow() {
   readSensors();
   sideLineCount = sideLineSeen() ? sideLineCount + 1 : 0;
 
   if (sideLineCount >= SIDE_LINE_READINGS && runMillis() > ignoreSideLinesUntil) {
-    bool left = sideLineIsLeft();
+    bool left = sideLineLeft();      // left wins if both (T or cross)
     Serial.print(left ? "corner LEFT  " : "corner RIGHT ");  printPattern();  Serial.println();
     nodeEvent();
-    drive(DRIVE_SPEED, DRIVE_SPEED);
-    waitMs(CORNER_FORWARD_MS);
-    stopMotors();
+    driveOntoNode();
     spinUntilLine(left);
-    sideLineCount = 0;
-    lineGone = false;
-    ignoreSideLinesUntil = runMillis() + IGNORE_AFTER_TURN_MS;
+    leaveNode();
     return;
   }
 
@@ -579,8 +535,7 @@ void testLineFollow() {
     Serial.print("line lost    ");  printPattern();  Serial.println();
     nodeEvent();
     spinUntilLine(lastLineError < 0);
-    lineGone = false;
-    ignoreSideLinesUntil = runMillis() + IGNORE_AFTER_TURN_MS;
+    leaveNode();
     return;
   }
 
@@ -594,7 +549,7 @@ void testLineFollow() {
 // Robot -> PC, one line each, space separated:
 //   T ms mode flags raw0..raw7 blackbits error steer reqL reqR outL outR
 //     scale fromNode toNode items pathIndex pathLength lineBlips
-//   C thr0..thr7 dir0..dir7 DRIVE_SPEED TURN_SPEED SEARCH_SPEED default0..default7 lineLostMs
+//   C thr0..thr7 dir0..dir7 DRIVE_SPEED TURN_SPEED SEARCH_SPEED default0..default7 lineLostMs cornerForwardMs
 //   anything else = log text
 //
 // PC -> robot, one command per line:
@@ -608,6 +563,7 @@ void testLineFollow() {
 //   z        restart the route
 //   g <n>    fast capture of n sensor scans (G lines)
 //   l <ms>   line must be gone this long before it counts as lost
+//   f <ms>   drive forward this long at a corner before turning
 //   i <L> <R>  reverse left / right motor (0|1)
 //   a <0|1>  read each sensor twice (less crosstalk)
 //   t <i> <v>  threshold of sensor i (8 = all)        w  save thresholds   e  back to config.h
@@ -621,7 +577,8 @@ void sendConfig() {
   Serial.print(' '); Serial.print(TURN_SPEED);
   Serial.print(' '); Serial.print(SEARCH_SPEED);
   for (int i = 0; i < 8; i++) { Serial.print(' '); Serial.print(THRESHOLD[i]); }   // config.h defaults
-  Serial.print(' '); Serial.println(lineLostMs);
+  Serial.print(' '); Serial.print(lineLostMs);
+  Serial.print(' '); Serial.println(cornerForwardMs);
 }
 
 void sendTelemetry() {
@@ -711,12 +668,15 @@ void runCommand(char* cmd) {
     case 'i': leftReversed = a != 0; rightReversed = b != 0;  // i <left 0|1> <right 0|1> reverse motors
               Serial.print("# reversed: left "); Serial.print(leftReversed);
               Serial.print(" right "); Serial.println(rightReversed); break;
-    case 'g': captureSensors(constrain(a, 1, 2000)); break;    // g <n> fast sensor capture                     // a <0|1> sensor double read
+    case 'g': captureSensors(constrain(a, 1, 2000)); break;    // g <n> fast sensor capture
     case 'l': lineLostMs = constrain(a, 0, 2000); sendConfig();             // l <ms> line-lost time
               Serial.print("# line lost after "); Serial.print(lineLostMs); Serial.println(" ms"); break;
-    case 'w': saveThresholds(); Serial.println("# thresholds + line-lost time saved on the robot"); break;
+    case 'f': cornerForwardMs = constrain(a, 0, 2000); sendConfig();        // f <ms> forward at a corner
+              Serial.print("# corner forward "); Serial.print(cornerForwardMs); Serial.println(" ms"); break;
+    case 'w': saveThresholds(); Serial.println("# thresholds + line-lost time + corner forward saved on the robot"); break;
     case 'e': for (int i = 0; i < 8; i++) threshold[i] = THRESHOLD[i];
               lineLostMs = LINE_LOST_MS;
+              cornerForwardMs = CORNER_FORWARD_MS;
               sendConfig(); Serial.println("# thresholds back to config.h (send w to save)"); break;
   }
   applyMotors();
@@ -829,4 +789,3 @@ void loop() {
     default:              mazeRun();        break;
   }
 }
-

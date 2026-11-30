@@ -188,6 +188,11 @@
       <input type="number" id="lostms" value="100" min="0" max="2000" step="10"><label>ms</label>
       <button id="lostset">Set</button>
     </div>
+    <div class="row">
+      <label title="at a corner, drive forward this long before turning, so the wheels are on the corner (CORNER_FORWARD_MS)">corner forward</label>
+      <input type="number" id="cornerms" value="150" min="0" max="2000" step="10"><label>ms</label>
+      <button id="cornerset">Set</button>
+    </div>
     <div class="row"><label><input type="checkbox" id="dblread"> read each sensor twice (less crosstalk)</label></div>
     <div class="hint" id="calibhint">Calibrate: press it, sweep every sensor over the wood <i>and</i> the line, press again. Each threshold goes halfway between the darkest and lightest reading. Changes are live; <b>Save on robot</b> keeps them after a restart.</div>
   </section>
@@ -307,6 +312,7 @@ function handleLine(line) {
     cfg.drive = p[17]; cfg.turn = p[18]; cfg.search = p[19];
     if (p.length >= 28) cfg.def = p.slice(20, 28).map(Number);
     if (p.length >= 29 && document.activeElement !== $('lostms')) $('lostms').value = p[28];
+    if (p.length >= 30 && document.activeElement !== $('cornerms')) $('cornerms').value = p[29];
     if (!drag) updateThInputs();
     $('speeds').textContent = `${cfg.drive} / ${cfg.turn} / ${cfg.search}`;
     return;
@@ -514,6 +520,8 @@ $('thallset').onclick = () => { setTh(8, +$('thall').value); log('> all threshol
 $('thsave').onclick = () => cmd('w');
 $('lostset').onclick = () => cmd('l ' + $('lostms').value);
 $('lostms').onkeydown = e => { if (e.key === 'Enter') $('lostset').click(); };
+$('cornerset').onclick = () => cmd('f ' + $('cornerms').value);
+$('cornerms').onkeydown = e => { if (e.key === 'Enter') $('cornerset').click(); };
 $('thdefault').onclick = () => cmd('e');
 $('revL').onchange = $('revR').onchange = () => cmd(`i ${+$('revL').checked} ${+$('revR').checked}`);
 $('dblread').onchange = e => cmd('a ' + (e.target.checked ? 1 : 0));

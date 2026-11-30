@@ -1,19 +1,20 @@
 #pragma once
 
 // ======================= WHAT TO RUN =======================
-// All false = drive the maze route (the real thing).
-#define MOTOR_TEST            false  // left wheel forward, then right wheel forward
-#define SENSOR_TEST           false  // motors off, prints sensor readings
-#define TEST_LINE_FOLLOW_ONLY true   // test corners first; set false for the maze route
-
-#define DEBUG_PRINT           false  // no cable attached, so no printing
+// Mode at power-on. The dashboard can switch it at any time.
+//   MODE_MAZE        drive the maze route (the real thing)
+//   MODE_LINE_TEST   follow the line, turn at every corner
+//   MODE_SENSORS     motors off, show sensor readings
+//   MODE_MANUAL      drive from the dashboard
+//   MODE_MOTOR_TEST  left wheel forward, then right wheel forward
+#define START_MODE  MODE_SENSORS
 
 
 // ======================= PINS (Arduino Leonardo) =======================
 #define LEFT_MOTOR_PIN1   11
 #define LEFT_MOTOR_PIN2   10
 #define RIGHT_MOTOR_PIN1   5
-#define RIGHT_MOTOR_PIN2   6   // moved from 9, which is now a sensor
+#define RIGHT_MOTOR_PIN2   6
 
 // A wheel turns the wrong way? Set it to true (test first with the
 // "reverse" checkboxes on the dashboard, then copy the result here).
@@ -30,30 +31,30 @@ const int SENSOR_PINS[8] = {A8, A9, A5, A4, A3, A2, A1, A0};
 // ======================= LINE SENSORS =======================
 // A sensor sees black when BLACK_DIRECTION * (reading - THRESHOLD) > 15
 // Measured: wood ~120-390, line ~850. Can be tuned live on the dashboard and saved there.
-const int THRESHOLD[8]       = {500, 500, 500, 500, 500, 500, 500, 600};
+const int THRESHOLD[8]       = {600, 600, 700, 600, 600, 700, 600, 750};
 const int BLACK_DIRECTION[8] = {  1,   1,   1,   1,   1,   1,   1,   1};
 #define SENSOR_DOUBLE_READ false  // read each sensor twice, keep the 2nd. Measured: no help here; toggle on the dashboard
 
 
 // ======================= SPEED & STEERING =======================
-#define DRIVE_SPEED     90    // a bit below your 100 while testing the new power setup
-#define TURN_SPEED     150    // fast part of a turn
+#define DRIVE_SPEED     90    // line following
+#define TURN_SPEED     120    // first part of a turn (leaving the old line)
 #define SEARCH_SPEED    90    // end of a turn, while looking for the next line
 
-#define KP           0.02     // your tuned values
-#define KD           0.00
+#define KP           0.02     // steering per unit of line error (error is -2500..+2500)
+#define KD           0.00     // damping: steering per unit of error change
 
-#define LOOP_MS              3
-#define SIDE_LINE_READINGS   3
+#define LOOP_MS              3     // control loop period
+#define SIDE_LINE_READINGS   3     // side line must be seen this many readings in a row
 #define LINE_LOST_MS       100   // line must be gone this long (ms) before the robot reacts; shorter = glitch. Adjustable on the dashboard
 
-#define MAX_STEER  40
+#define MAX_STEER  40   // largest speed difference added/removed per wheel
 
 
 // ======================= NODES & TURNS =======================
-#define CORNER_FORWARD_MS     30   // wheels should stop on the corner
-#define MIN_SPIN_MS          150   // fast part of a turn
-#define IGNORE_AFTER_TURN_MS  250  // a little extra margin after each node
+#define CORNER_FORWARD_MS     90  // after seeing a side line, drive on so the wheels stop on the corner. Adjustable on the dashboard
+#define MIN_SPIN_MS          150  // first part of a turn: spin blind at least this long
+#define IGNORE_AFTER_TURN_MS 250  // ignore side lines this long after a node, so it isn't counted twice
 
 
 // ======================= TASK =======================
