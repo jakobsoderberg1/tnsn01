@@ -59,7 +59,7 @@ const int BLACK_DIRECTION[8] = {  1,   1,   1,   1,   1,   1,   1,   1};
 
 
 // ======================= NODES & TURNS =======================
-#define TICKS_PER_MM        4.7   // encoder ticks per mm driven. 960 / (pi * 65 mm wheel); check with "forward 100 mm"
+#define TICKS_PER_MM        4.56  // encoder ticks per mm driven = 960 / (pi * 67 mm wheel); check with "forward 100 mm"
 #define CORNER_FORWARD_MM    60   // after seeing a side line, drive this far so the wheels stop on the corner (sensors -> axle = 6 cm). Dashboard
 #define TURN_90_TICKS       480   // encoder ticks per wheel for a 90 degree spin. Calibrated with "360" on the dashboard
 #define MIN_SPIN_MS          150  // line-lost search only: spin blind at least this long
