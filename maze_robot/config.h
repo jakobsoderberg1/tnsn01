@@ -44,9 +44,9 @@ const int BLACK_DIRECTION[8] = {  1,   1,   1,   1,   1,   1,   1,   1};
 
 
 // ======================= SPEED & STEERING =======================
-#define DRIVE_SPEED     150    // line following
-#define TURN_SPEED     180    // first part of a turn (leaving the old line)
-#define SEARCH_SPEED    120    // end of a turn, while looking for the next line
+#define DRIVE_SPEED     90    // line following
+#define TURN_SPEED     120    // first part of a turn (leaving the old line)
+#define SEARCH_SPEED    90    // end of a turn, while looking for the next line
 
 #define KP           0.02     // steering per unit of line error (error is -2500..+2500)
 #define KD           0.00     // damping: steering per unit of error change
