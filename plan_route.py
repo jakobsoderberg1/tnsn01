@@ -9,7 +9,7 @@ import networkx as nx
 from PIL import Image, ImageDraw, ImageFont
 
 from maze_graph import (NODES, EDGES, BASE, START_HEADING, BLIND_NODES,
-                        KNOWN_ITEMS, MM_PER_PX)
+                        KNOWN_ITEMS, MM_PER_PX, GAP_MM)
 
 DIRS = "NESW"
 TURN_NAME = {0: "S", 1: "R", 2: "B", 3: "L"}
@@ -122,6 +122,14 @@ def write_header(g, route, path="route.h"):
             gaps = g[n][m]["gaps"][n]
             if gaps:
                 gs[d], ge[d] = mm(gaps[0][0]), mm(gaps[0][1])
+                measured = GAP_MM.get((n, m)) or GAP_MM.get((m, n))
+                if measured:                       # keep where it is, use the measured length
+                    s, e, L = gaps[0][0], gaps[0][1], g[n][m]["weight"]
+                    if s == 0:   gs[d], ge[d] = 0, measured                     # starts at this node
+                    elif e == L: gs[d], ge[d] = ln[d] - measured, ln[d]         # ends at the far node
+                    else:
+                        mid = mm((s + e) / 2)
+                        gs[d], ge[d] = mid - measured // 2, mid + measured // 2
         deg = g.degree(n)
         flags = []
         if deg == 1:

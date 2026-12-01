@@ -10,7 +10,10 @@ Node naming:
   H   = junction that lies INSIDE the second hole (no line under it!)
 """
 
-MM_PER_PX = 1.0   # TODO: set from the real maze, e.g. real_width_mm / 965
+# Scale of map.png. The measured holes are 320 mm across, which is 140-154 px
+# in the drawing, so about 2.2 mm per px. Only used for edge lengths; the gap
+# lengths the robot drives blind come from GAP_MM below (measured).
+MM_PER_PX = 2.2
 
 NODES = {
     "B":   (545, 972),
@@ -75,6 +78,15 @@ EDGES = [
     ("C16", "C17", []), ("C17", "C18", []), ("C18", "C19", []),
     ("C19", "C20", []), ("C20", "C21", []), ("C21", "D7", []),
 ]
+
+# Measured length of each gap in mm (overrides the drawing). The robot
+# drives these blind, so they should be real measurements.
+GAP_MM = {
+    ("C7", "J7"): 320,   # hole 1, 32 cm across
+    ("J7", "H"):  160,   # hole 2: 16 cm from where the line stops to H...
+    ("H", "C9"):  160,   # ...and 16 cm from H to where each line starts again
+    ("H", "C13"): 160,
+}
 
 BASE = "B"
 START_HEADING = "W"          # robot leaves the base driving west

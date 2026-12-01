@@ -9,6 +9,9 @@
     - line ends                    -> we reached a dead end
     - the map says what to do there: straight, left, right or turn around
     - corners: wheel encoders measure the drive onto the corner and the 90 degree spin
+    - gaps in the line (from the map): drive straight on the encoders until the
+      line comes back; at H, which has no line at all, drive to its centre, turn
+      there and drive out
 
   After ITEMS_TO_RESCUE items it takes the shortest way back to the start.
 */
@@ -214,6 +217,7 @@ bool lineVisible() { for (int i = 1; i <= 6; i++) if (black[i]) return true; ret
 // can show how often they happen.
 bool lineGone = false;
 unsigned long lineGoneSince = 0;
+long lineGoneTicks = 0;                 // encoder position when the line disappeared
 unsigned int lineBlips = 0;
 int lineLostMs = LINE_LOST_MS;          // adjustable from the dashboard
 int cornerForwardMm = CORNER_FORWARD_MM; // adjustable from the dashboard
@@ -225,7 +229,7 @@ bool lineLost() {
     lineGone = false;
     return false;
   }
-  if (!lineGone) { lineGone = true; lineGoneSince = runMillis(); }
+  if (!lineGone) { lineGone = true; lineGoneSince = runMillis(); lineGoneTicks = (leftCount() + rightCount()) / 2; }
   return runMillis() - lineGoneSince >= (unsigned long)lineLostMs;
 }
 bool lineCentred() { return black[3] || black[4]; }
@@ -359,6 +363,36 @@ void turnQuarters(bool turnLeft, int quarters, bool snap, int fallbackLines) {
   lastError = lastLineError = lastCorrection = 0;
 }
 
+// Drive straight without a line, kept straight by the encoders (the wheel
+// that gets ahead is slowed). Stops after 'mm', or as soon as the line is
+// back if 'stopAtLine'. Returns true if it stopped because of the line.
+bool driveStraight(long mm, bool stopAtLine) {
+  long left0 = leftCount(), right0 = rightCount();
+  long target = (long)(mm * TICKS_PER_MM);
+  int seen = 0;
+  long lastSum = -1;
+  unsigned long lastProgress = runMillis();
+  while (!abortRequested) {
+    long dl = leftCount() - left0, dr = rightCount() - right0;
+    if ((dl + dr) / 2 >= target) break;
+    if (stopAtLine) {
+      readSensors();
+      seen = lineVisible() ? seen + 1 : 0;
+      if (seen >= 2) { lastError = lastLineError = lastCorrection = 0; return true; }
+    }
+    int correction = constrain((dl - dr) * 3, -30, 30);
+    drive(DRIVE_SPEED - correction, DRIVE_SPEED + correction);
+    if (dl + dr != lastSum) { lastSum = dl + dr; lastProgress = runMillis(); }
+    else if (runMillis() - lastProgress > 250) {
+      Serial.println("# encoders not counting - check wiring");
+      break;
+    }
+    debugService();
+  }
+  stopMotors();
+  return false;
+}
+
 
 // =====================================================================
 // MAP
@@ -456,11 +490,21 @@ void driveOntoNode() {
   moveTicks(DRIVE_SPEED, DRIVE_SPEED, (long)(cornerForwardMm * TICKS_PER_MM), DRIVE_SPEED);
 }
 
+bool gapCrossed = false;   // the gap on the current edge is already behind us
+
 // Done with a node: forget old readings and don't detect it a second time
 void leaveNode() {
   sideLineCount = 0;
   lineGone = false;
+  gapCrossed = false;
   ignoreSideLinesUntil = runMillis() + IGNORE_AFTER_TURN_MS;
+}
+
+// Something went wrong in a gap: stop rather than drive off somewhere
+void gapFailed() {
+  stopMotors();
+  Serial.println("# gap: line not found, stopped");
+  routeDone = true;
 }
 
 void loadRoute() {
@@ -504,19 +548,65 @@ void nodeReached(bool deadEnd) {
   Serial.print("  -> "); Serial.println(names[turnType]);
   nodeEvent();                          // dashboard: maybe pause here, before the turn
 
-  if (turnType != 0) {
-    if (deadEnd) stopMotors();          // already standing at the end of the line
-    else         driveOntoNode();
+  // A blind node (H) has no line under it: we already stand on its centre
+  // (see crossGap), and there is no line to snap onto after turning.
+  Node here = getNode(node);
+  bool blind = here.flags & NF_BLIND;
 
-    if (turnType == 1) turnQuarters(false, 1, true, 1);   // right
-    if (turnType == 3) turnQuarters(true, 1, true, 1);    // left
+  if (turnType != 0) {
+    if (deadEnd || blind) stopMotors(); // already in place
+    else                  driveOntoNode();
+
+    if (turnType == 1) turnQuarters(false, 1, !blind, blind ? 0 : 1);   // right
+    if (turnType == 3) turnQuarters(true, 1, !blind, blind ? 0 : 1);    // left
     if (turnType == 2) {                                  // turn around (left way round)
       // Only used if the encoders fail: spin past the left branch first
       uint8_t leftSide = (arriving + 3) % 4;
-      turnQuarters(true, 2, true, hasLine(node, leftSide) ? 2 : 1);
+      turnQuarters(true, 2, !blind, hasLine(node, leftSide) ? 2 : 1);
     }
   }
   leaveNode();
+
+  // Leaving a blind node: no line until the gap ends, so drive straight
+  // until the sensors find it (the sensors are ahead of the wheels, so this
+  // happens before the wheels reach the end of the gap)
+  if (blind && here.gapEnd[leaving] > 0) {
+    Serial.println("  driving out of the gap");
+    if (!driveStraight(here.gapEnd[leaving] + 100, true)) { gapFailed(); return; }
+    gapCrossed = true;
+  }
+}
+
+// The line disappeared on an edge that has a gap (from the map).
+// - Gap in the middle of the edge: drive straight until the line is back.
+// - Gap runs into a blind node (H): drive until the wheels are on its centre,
+//   then handle it as a node.
+void crossGap() {
+  uint8_t from = path[pathIndex], to = path[pathIndex + 1];
+  uint8_t dir = directionBetween(from, to);
+  Node node = getNode(from);
+  long gapLength = node.gapEnd[dir] - node.gapStart[dir];
+  long drivenMm = (long)(((leftCount() + rightCount()) / 2 - lineGoneTicks) / TICKS_PER_MM);
+  gapCrossed = true;
+
+  if (node.gapEnd[dir] >= node.len[dir]) {
+    // Wheels to the centre: the gap, plus sensors -> axle (cornerForwardMm
+    // already has the coasting taken off), minus what we drove since the
+    // line vanished.
+    Serial.print("GAP to "); Serial.print(NODE_NAMES[to]); Serial.print("  -> ");
+    driveStraight(gapLength + cornerForwardMm - drivenMm, false);
+    if (!abortRequested) nodeReached(false);
+  } else {
+    Serial.println("GAP  -> driving straight to the line");
+    if (!driveStraight(gapLength - drivenMm + 100, true)) gapFailed();
+    lineGone = false;
+  }
+}
+
+bool gapAhead() {
+  uint8_t from = path[pathIndex];
+  uint8_t dir = directionBetween(from, path[pathIndex + 1]);
+  return !gapCrossed && getNode(from).gapEnd[dir] > 0;
 }
 
 void resetMaze() {
@@ -526,6 +616,7 @@ void resetMaze() {
   itemsCarried = 0;
   sideLineCount = 0;
   lineGone = false;
+  gapCrossed = false;
   ignoreSideLinesUntil = 0;
   lastError = lastLineError = lastCorrection = 0;
   digitalWrite(LED_PIN, LOW);
@@ -553,6 +644,12 @@ void mazeRun() {
   if (sideLineCount >= SIDE_LINE_READINGS && runMillis() > ignoreSideLinesUntil && !deadEndAhead) {
     Serial.print("SIDE LINE ");  printPattern();  Serial.print("  -> ");
     nodeReached(false);
+    return;
+  }
+
+  // Line ended where the map has a gap: cross it
+  if (lost && gapAhead()) {
+    crossGap();
     return;
   }
 
