@@ -7,7 +7,7 @@
 //   MODE_SENSORS     motors off, show sensor readings
 //   MODE_MANUAL      drive from the dashboard
 //   MODE_MOTOR_TEST  left wheel forward, then right wheel forward
-#define START_MODE  MODE_SENSORS
+#define START_MODE  MODE_MAZE
 
 
 // ======================= PINS (Arduino Leonardo) =======================
@@ -44,16 +44,16 @@ const int BLACK_DIRECTION[8] = {  1,   1,   1,   1,   1,   1,   1,   1};
 
 
 // ======================= SPEED & STEERING =======================
-#define DRIVE_SPEED     90    // line following
-#define TURN_SPEED     120    // first part of a turn (leaving the old line)
-#define SEARCH_SPEED    90    // end of a turn, while looking for the next line
+#define DRIVE_SPEED     150    // line following
+#define TURN_SPEED     180    // first part of a turn (leaving the old line)
+#define SEARCH_SPEED    120    // end of a turn, while looking for the next line
 
 #define KP           0.02     // steering per unit of line error (error is -2500..+2500)
 #define KD           0.00     // damping: steering per unit of error change
 
 #define LOOP_MS              3     // control loop period
 #define SIDE_LINE_READINGS   3     // side line must be seen this many readings in a row
-#define LINE_LOST_MS       100   // line must be gone this long (ms) before the robot reacts; shorter = glitch. Adjustable on the dashboard
+#define LINE_LOST_MS       60   // line must be gone this long (ms) before the robot reacts; shorter = glitch. Adjustable on the dashboard
 
 #define MAX_STEER  40   // largest speed difference added/removed per wheel
 
