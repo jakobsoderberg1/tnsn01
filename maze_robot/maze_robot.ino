@@ -8,6 +8,7 @@
     - side line under the sensors  -> we reached the next node (corner/junction)
     - line ends                    -> we reached a dead end
     - the map says what to do there: straight, left, right or turn around
+    - corners: wheel encoders measure the drive onto the corner and the 90 degree spin
 
   After ITEMS_TO_RESCUE items it takes the shortest way back to the start.
 */
@@ -39,13 +40,15 @@ int  speedScale = 100;          // slow motion, % of normal speed
 
 bool telemetryOn = false;       // turned on when the dashboard says hello
 int  manualLeft = 0, manualRight = 0;
+int  testQuarters = 0;          // dashboard test moves (u / o commands)
+int  testForwardMm = 0;
 unsigned long manualUntil = 0;
 
 // Modes where pause / step / slow motion apply
 bool pausable() { return mode == MODE_MAZE || mode == MODE_LINE_TEST || mode == MODE_MOTOR_TEST; }
 
 // "Robot time": stops while paused and runs slower in slow motion, so
-// time-based moves (spin MIN_SPIN_MS, CORNER_FORWARD_MS...) still cover
+// time-based moves (spin MIN_SPIN_MS, step...) still cover
 // the same distance at lower speed.
 unsigned long robotTimeX100 = 0;
 unsigned long lastTimeUpdate = 0;
@@ -87,6 +90,16 @@ void setMotor(int pin1, int pin2, int speed) {
   }
 }
 
+// Wheel encoders: one interrupt per tick on channel A. The ISR only knows
+// that the wheel moved, so it uses the direction of the last motor command.
+volatile long leftTicks = 0, rightTicks = 0;
+volatile int8_t leftDir = 1, rightDir = 1;
+void leftTick()  { leftTicks  += leftDir; }
+void rightTick() { rightTicks += rightDir; }
+// Copy the counts with interrupts off, so an ISR can't change them halfway through
+long leftCount()  { noInterrupts(); long v = leftTicks;  interrupts(); return v; }
+long rightCount() { noInterrupts(); long v = rightTicks; interrupts(); return v; }
+
 bool leftReversed  = LEFT_MOTOR_REVERSED;    // flip a wheel's direction (config.h / dashboard)
 bool rightReversed = RIGHT_MOTOR_REVERSED;
 int requestedLeft = 0, requestedRight = 0;   // what the program asks for
@@ -97,6 +110,8 @@ void applyMotors() {
   int scale = pausable() ? speedScale : 100;
   outputLeft  = hold ? 0 : (long)requestedLeft  * scale / 100;
   outputRight = hold ? 0 : (long)requestedRight * scale / 100;
+  if (outputLeft)  leftDir  = outputLeft  > 0 ? 1 : -1;
+  if (outputRight) rightDir = outputRight > 0 ? 1 : -1;
   // outputLeft/Right stay "positive = forward"; only the pins get flipped
   setMotor(LEFT_MOTOR_PIN1, LEFT_MOTOR_PIN2, leftReversed ? -outputLeft : outputLeft);
   setMotor(RIGHT_MOTOR_PIN1, RIGHT_MOTOR_PIN2, rightReversed ? -outputRight : outputRight);
@@ -126,15 +141,17 @@ int  raw[8];            // last analogRead values (for the dashboard)
 // so editing config.h always wins over old saved values.
 int threshold[8];
 extern int lineLostMs;
-extern int cornerForwardMs;
-const uint16_t EEPROM_MAGIC = 0x7E53;   // change when SavedThresholds changes
+extern int cornerForwardMm;
+extern int turn90Ticks;
+const uint16_t EEPROM_MAGIC = 0x7E54;   // change when SavedThresholds changes
 
 struct SavedThresholds {
   uint16_t magic;
   int      configDefaults[8];   // THRESHOLD at the time of saving
   int      values[8];
   int      lineLostMs;
-  int      cornerForwardMs;
+  int      cornerForwardMm;
+  int      turn90Ticks;
 };
 
 bool loadThresholds() {
@@ -145,7 +162,8 @@ bool loadThresholds() {
   for (int i = 0; i < 8; i++) if (saved.configDefaults[i] != THRESHOLD[i]) return false;
   for (int i = 0; i < 8; i++) threshold[i] = saved.values[i];
   if (saved.lineLostMs >= 0 && saved.lineLostMs <= 2000) lineLostMs = saved.lineLostMs;
-  if (saved.cornerForwardMs >= 0 && saved.cornerForwardMs <= 2000) cornerForwardMs = saved.cornerForwardMs;
+  if (saved.cornerForwardMm >= 0 && saved.cornerForwardMm <= 300) cornerForwardMm = saved.cornerForwardMm;
+  if (saved.turn90Ticks > 0 && saved.turn90Ticks <= 5000) turn90Ticks = saved.turn90Ticks;
   return true;
 }
 
@@ -154,7 +172,8 @@ void saveThresholds() {
   saved.magic = EEPROM_MAGIC;
   for (int i = 0; i < 8; i++) { saved.configDefaults[i] = THRESHOLD[i]; saved.values[i] = threshold[i]; }
   saved.lineLostMs = lineLostMs;
-  saved.cornerForwardMs = cornerForwardMs;
+  saved.cornerForwardMm = cornerForwardMm;
+  saved.turn90Ticks = turn90Ticks;
   EEPROM.put(0, saved);   // only writes bytes that changed
 }
 // The QTR-8A outputs are too weak for the ADC to switch between them at full
@@ -197,7 +216,8 @@ bool lineGone = false;
 unsigned long lineGoneSince = 0;
 unsigned int lineBlips = 0;
 int lineLostMs = LINE_LOST_MS;          // adjustable from the dashboard
-int cornerForwardMs = CORNER_FORWARD_MS; // adjustable from the dashboard
+int cornerForwardMm = CORNER_FORWARD_MM; // adjustable from the dashboard
+int turn90Ticks = TURN_90_TICKS;         // adjustable from the dashboard
 
 bool lineLost() {
   if (lineVisible()) {
@@ -275,6 +295,68 @@ void spinUntilLine(bool turnLeft) {
   lastError = 0;
   lastLineError = 0;
   lastCorrection = 0;
+}
+
+// Drive each wheel until it has turned 'ticks' encoder ticks, then stop it.
+// The last 30 % runs at slowSpeed so the robot doesn't overshoot.
+// Returns false if the encoders stop counting (not wired, wheel stuck).
+bool moveTicks(int leftSpeed, int rightSpeed, long ticks, int slowSpeed) {
+  long left0 = leftCount(), right0 = rightCount();
+  long lastSum = -1;
+  unsigned long lastProgress = runMillis();
+  while (!abortRequested) {
+    long dl = labs(leftCount() - left0);
+    long dr = labs(rightCount() - right0);
+    if (dl >= ticks && dr >= ticks) break;
+
+    bool slow = (dl + dr) / 2 > ticks * 7 / 10;
+    int l = slow ? (leftSpeed  > 0 ? slowSpeed : -slowSpeed) : leftSpeed;
+    int r = slow ? (rightSpeed > 0 ? slowSpeed : -slowSpeed) : rightSpeed;
+    drive(dl >= ticks ? 0 : l, dr >= ticks ? 0 : r);
+
+    if (dl + dr != lastSum) { lastSum = dl + dr; lastProgress = runMillis(); }
+    else if (runMillis() - lastProgress > 250) {
+      stopMotors();
+      Serial.println("# encoders not counting - check wiring");
+      return false;
+    }
+    debugService();
+  }
+  stopMotors();
+  return !abortRequested;
+}
+
+// Spin slowly up to maxTicks per wheel until the middle sensors see the line
+bool spinSearch(bool turnLeft, long maxTicks) {
+  int speed = turnLeft ? SEARCH_SPEED : -SEARCH_SPEED;
+  long left0 = leftCount();
+  unsigned long start = runMillis();
+  drive(-speed, speed);
+  while (!abortRequested && runMillis() - start < 2000) {
+    debugService();
+    readSensors();
+    if (lineCentred()) { stopMotors(); return true; }
+    if (labs(leftCount() - left0) >= maxTicks) break;
+  }
+  stopMotors();
+  return false;
+}
+
+// Spin a number of quarter turns, measured with the encoders. Then, if
+// 'snap', nudge a little either way until the middle sensors are on the line
+// (corrects wheel slip). If the encoders fail, fall back to turning by
+// sensors: spin past 'fallbackLines' lines.
+void turnQuarters(bool turnLeft, int quarters, bool snap, int fallbackLines) {
+  int speed = turnLeft ? TURN_SPEED : -TURN_SPEED;   // left turn: left wheel back, right wheel forward
+  bool ok = moveTicks(-speed, speed, (long)turn90Ticks * quarters, SEARCH_SPEED);
+  if (!ok) {
+    for (int i = 0; i < fallbackLines && !abortRequested; i++) spinUntilLine(turnLeft);
+  } else if (snap) {
+    readSensors();
+    if (!lineCentred() && !spinSearch(turnLeft, turn90Ticks / 4))   // a bit further...
+      spinSearch(!turnLeft, turn90Ticks / 2);                        // ...or back
+  }
+  lastError = lastLineError = lastCorrection = 0;
 }
 
 
@@ -371,9 +453,7 @@ unsigned long ignoreSideLinesUntil = 0; // right after a node, don't count it tw
 // The sensors are in front of the wheels. Drive on so the wheels, which
 // the robot spins around, stop on the node.
 void driveOntoNode() {
-  drive(DRIVE_SPEED, DRIVE_SPEED);
-  waitMs(cornerForwardMs);
-  stopMotors();
+  moveTicks(DRIVE_SPEED, DRIVE_SPEED, (long)(cornerForwardMm * TICKS_PER_MM), DRIVE_SPEED);
 }
 
 // Done with a node: forget old readings and don't detect it a second time
@@ -428,12 +508,12 @@ void nodeReached(bool deadEnd) {
     if (deadEnd) stopMotors();          // already standing at the end of the line
     else         driveOntoNode();
 
-    if (turnType == 1) spinUntilLine(false);   // right
-    if (turnType == 3) spinUntilLine(true);    // left
-    if (turnType == 2) {                       // turn around (left way round)
+    if (turnType == 1) turnQuarters(false, 1, true, 1);   // right
+    if (turnType == 3) turnQuarters(true, 1, true, 1);    // left
+    if (turnType == 2) {                                  // turn around (left way round)
+      // Only used if the encoders fail: spin past the left branch first
       uint8_t leftSide = (arriving + 3) % 4;
-      if (hasLine(node, leftSide)) spinUntilLine(true);   // pass the left branch first
-      spinUntilLine(true);
+      turnQuarters(true, 2, true, hasLine(node, leftSide) ? 2 : 1);
     }
   }
   leaveNode();
@@ -526,7 +606,7 @@ void testLineFollow() {
     Serial.print(left ? "corner LEFT  " : "corner RIGHT ");  printPattern();  Serial.println();
     nodeEvent();
     driveOntoNode();
-    spinUntilLine(left);
+    turnQuarters(left, 1, true, 1);
     leaveNode();
     return;
   }
@@ -548,8 +628,9 @@ void testLineFollow() {
 //
 // Robot -> PC, one line each, space separated:
 //   T ms mode flags raw0..raw7 blackbits error steer reqL reqR outL outR
-//     scale fromNode toNode items pathIndex pathLength lineBlips
-//   C thr0..thr7 dir0..dir7 DRIVE_SPEED TURN_SPEED SEARCH_SPEED default0..default7 lineLostMs cornerForwardMs
+//     scale fromNode toNode items pathIndex pathLength lineBlips leftTicks rightTicks
+//   C thr0..thr7 dir0..dir7 DRIVE_SPEED TURN_SPEED SEARCH_SPEED default0..default7 lineLostMs
+//     cornerForwardMm turn90Ticks TICKS_PER_MM*1000
 //   anything else = log text
 //
 // PC -> robot, one command per line:
@@ -563,7 +644,10 @@ void testLineFollow() {
 //   z        restart the route
 //   g <n>    fast capture of n sensor scans (G lines)
 //   l <ms>   line must be gone this long before it counts as lost
-//   f <ms>   drive forward this long at a corner before turning
+//   f <mm>   drive forward this far at a corner before turning
+//   h <ticks> encoder ticks per wheel for a 90 degree turn
+//   k        reset the encoder counts
+//   u <q>    test: turn q quarter turns (+ left, - right)   o <mm>  test: drive forward
 //   i <L> <R>  reverse left / right motor (0|1)
 //   a <0|1>  read each sensor twice (less crosstalk)
 //   t <i> <v>  threshold of sensor i (8 = all)        w  save thresholds   e  back to config.h
@@ -578,7 +662,9 @@ void sendConfig() {
   Serial.print(' '); Serial.print(SEARCH_SPEED);
   for (int i = 0; i < 8; i++) { Serial.print(' '); Serial.print(THRESHOLD[i]); }   // config.h defaults
   Serial.print(' '); Serial.print(lineLostMs);
-  Serial.print(' '); Serial.println(cornerForwardMs);
+  Serial.print(' '); Serial.print(cornerForwardMm);
+  Serial.print(' '); Serial.print(turn90Ticks);
+  Serial.print(' '); Serial.println((long)(TICKS_PER_MM * 1000));
 }
 
 void sendTelemetry() {
@@ -609,7 +695,9 @@ void sendTelemetry() {
   Serial.print(' ');  Serial.print(itemsCarried);
   Serial.print(' ');  Serial.print(pathIndex);
   Serial.print(' ');  Serial.print(pathLength);
-  Serial.print(' ');  Serial.println(lineBlips);
+  Serial.print(' ');  Serial.print(lineBlips);
+  Serial.print(' ');  Serial.print(leftCount());
+  Serial.print(' ');  Serial.println(rightCount());
 }
 
 // Read all sensors <n> times as fast as possible and print every scan:
@@ -671,13 +759,19 @@ void runCommand(char* cmd) {
     case 'g': captureSensors(constrain(a, 1, 2000)); break;    // g <n> fast sensor capture
     case 'l': lineLostMs = constrain(a, 0, 2000); sendConfig();             // l <ms> line-lost time
               Serial.print("# line lost after "); Serial.print(lineLostMs); Serial.println(" ms"); break;
-    case 'f': cornerForwardMs = constrain(a, 0, 2000); sendConfig();        // f <ms> forward at a corner
-              Serial.print("# corner forward "); Serial.print(cornerForwardMs); Serial.println(" ms"); break;
-    case 'w': saveThresholds(); Serial.println("# thresholds + line-lost time + corner forward saved on the robot"); break;
+    case 'f': cornerForwardMm = constrain(a, 0, 300); sendConfig();
+              Serial.print("# corner forward "); Serial.print(cornerForwardMm); Serial.println(" mm"); break;
+    case 'h': turn90Ticks = constrain(a, 1, 5000); sendConfig();
+              Serial.print("# 90 degree turn = "); Serial.print(turn90Ticks); Serial.println(" ticks"); break;
+    case 'k': noInterrupts(); leftTicks = rightTicks = 0; interrupts(); break;
+    case 'u': testQuarters = constrain(a, -8, 8); break;
+    case 'o': testForwardMm = constrain(a, 0, 2000); break;
+    case 'w': saveThresholds(); Serial.println("# settings saved on the robot"); break;
     case 'e': for (int i = 0; i < 8; i++) threshold[i] = THRESHOLD[i];
               lineLostMs = LINE_LOST_MS;
-              cornerForwardMs = CORNER_FORWARD_MS;
-              sendConfig(); Serial.println("# thresholds back to config.h (send w to save)"); break;
+              cornerForwardMm = CORNER_FORWARD_MM;
+              turn90Ticks = TURN_90_TICKS;
+              sendConfig(); Serial.println("# settings back to config.h (send w to save)"); break;
   }
   applyMotors();
 }
@@ -744,6 +838,10 @@ void setup() {
   pinMode(LEFT_MOTOR_PIN1, OUTPUT);  pinMode(LEFT_MOTOR_PIN2, OUTPUT);
   pinMode(RIGHT_MOTOR_PIN1, OUTPUT); pinMode(RIGHT_MOTOR_PIN2, OUTPUT);
   pinMode(LED_PIN, OUTPUT);
+  pinMode(LEFT_ENCODER_PIN, INPUT_PULLUP);
+  pinMode(RIGHT_ENCODER_PIN, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(LEFT_ENCODER_PIN), leftTick, RISING);
+  attachInterrupt(digitalPinToInterrupt(RIGHT_ENCODER_PIN), rightTick, RISING);
   stopMotors();
 
   // Blink 3 times on every start. If you see this in the middle of a run,
@@ -774,6 +872,18 @@ void loop() {
     abortRequested = false;
     stopMotors();
     if (resetPending) { resetMaze(); resetPending = false; }
+    return;
+  }
+
+  // Test moves from the dashboard (calibrating the encoders)
+  if (testQuarters) {
+    int q = testQuarters; testQuarters = 0;
+    turnQuarters(q > 0, abs(q), false, 0);      // no snap: shows the raw encoder angle
+    return;
+  }
+  if (testForwardMm) {
+    int mm = testForwardMm; testForwardMm = 0;
+    moveTicks(DRIVE_SPEED, DRIVE_SPEED, (long)(mm * TICKS_PER_MM), DRIVE_SPEED);
     return;
   }
 

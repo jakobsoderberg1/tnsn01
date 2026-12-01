@@ -172,6 +172,35 @@
   </section>
 
   <section>
+    <h2>Encoders &amp; turns</h2>
+    <div class="row">
+      <span class="pill">left <b id="encL">–</b></span>
+      <span class="pill">right <b id="encR">–</b></span>
+      <span class="pill" title="average of both wheels, using TICKS_PER_MM">≈ <b id="encMm">–</b> mm</span>
+      <button id="encreset">Reset counts</button>
+    </div>
+    <div class="row">
+      <label title="at a corner, drive this far before turning so the wheels (not the sensors) are on the corner">corner forward</label>
+      <input type="number" id="cornermm" value="60" min="0" max="300" step="5"><label>mm</label>
+      <button id="cornerset">Set</button>
+    </div>
+    <div class="row">
+      <label title="encoder ticks each wheel turns for a 90 degree spin">90° turn</label>
+      <input type="number" id="turnticks" value="480" min="1" max="5000" step="5"><label>ticks</label>
+      <button id="turnset">Set</button>
+    </div>
+    <div class="row">
+      <label>test</label>
+      <button data-quarters="1">90° left</button>
+      <button data-quarters="-1">90° right</button>
+      <button data-quarters="2">180°</button>
+      <button data-quarters="4">360°</button>
+      <button id="fwd100">forward 100 mm</button>
+    </div>
+    <div class="hint">Calibrate: put the robot on a line and press <b>360°</b>. Turns too little → raise the ticks, too far → lower them (the error is 4× a 90° error, so it's easy to see). <b>forward 100 mm</b> checks TICKS_PER_MM in config.h. Test turns have no line correction; real turns do. <b>Save on robot</b> keeps the values.</div>
+  </section>
+
+  <section>
     <h2>Line thresholds</h2>
     <div id="thgrid" style="display:grid; grid-template-columns:repeat(8,1fr); gap:4px; margin-bottom:8px"></div>
     <div class="row">
@@ -187,11 +216,6 @@
       <label title="the line must be gone this long before the robot reacts (turns around / searches); shorter dropouts are ignored">line lost after</label>
       <input type="number" id="lostms" value="100" min="0" max="2000" step="10"><label>ms</label>
       <button id="lostset">Set</button>
-    </div>
-    <div class="row">
-      <label title="at a corner, drive forward this long before turning, so the wheels are on the corner (CORNER_FORWARD_MS)">corner forward</label>
-      <input type="number" id="cornerms" value="150" min="0" max="2000" step="10"><label>ms</label>
-      <button id="cornerset">Set</button>
     </div>
     <div class="row"><label><input type="checkbox" id="dblread"> read each sensor twice (less crosstalk)</label></div>
     <div class="hint" id="calibhint">Calibrate: press it, sweep every sensor over the wood <i>and</i> the line, press again. Each threshold goes halfway between the darkest and lightest reading. Changes are live; <b>Save on robot</b> keeps them after a restart.</div>
@@ -295,6 +319,7 @@ function handleLine(line) {
       err: n(13), steer: n(14), reqL: n(15), reqR: n(16), outL: n(17), outR: n(18),
       scale: n(19), from: p[20], to: p[21], items: n(22), idx: n(23), len: n(24),
       blips: p.length > 25 ? n(25) : null,
+      encL: p.length > 27 ? n(26) : null, encR: p.length > 27 ? n(27) : null,
     };
     t.paused = !!(t.flags & 1);
     rawHist.push(t.raw); if (rawHist.length > 20) rawHist.shift();
@@ -312,7 +337,9 @@ function handleLine(line) {
     cfg.drive = p[17]; cfg.turn = p[18]; cfg.search = p[19];
     if (p.length >= 28) cfg.def = p.slice(20, 28).map(Number);
     if (p.length >= 29 && document.activeElement !== $('lostms')) $('lostms').value = p[28];
-    if (p.length >= 30 && document.activeElement !== $('cornerms')) $('cornerms').value = p[29];
+    if (p.length >= 30 && document.activeElement !== $('cornermm')) $('cornermm').value = p[29];
+    if (p.length >= 31 && document.activeElement !== $('turnticks')) $('turnticks').value = p[30];
+    if (p.length >= 32) cfg.ticksPerMm = +p[31] / 1000;
     if (!drag) updateThInputs();
     $('speeds').textContent = `${cfg.drive} / ${cfg.turn} / ${cfg.search}`;
     return;
@@ -338,6 +365,10 @@ function updateText() {
   if (t.blips !== null) {
     if (lastBlips !== null && t.blips > lastBlips) { log(`line dropout x${t.blips - lastBlips} (ignored, total ${t.blips})`, 'sys'); $('blips').parentElement.style.borderColor = 'var(--warn)'; }
     lastBlips = t.blips; $('blips').textContent = t.blips;
+  }
+  if (t.encL !== null) {
+    $('encL').textContent = t.encL; $('encR').textContent = t.encR;
+    $('encMm').textContent = cfg.ticksPerMm ? Math.round((t.encL + t.encR) / 2 / cfg.ticksPerMm) : '–';
   }
   $('bits').textContent = t.bits; $('err').textContent = t.err; $('steer').textContent = t.steer;
   $('from').textContent = t.from; $('to').textContent = t.to;
@@ -520,8 +551,13 @@ $('thallset').onclick = () => { setTh(8, +$('thall').value); log('> all threshol
 $('thsave').onclick = () => cmd('w');
 $('lostset').onclick = () => cmd('l ' + $('lostms').value);
 $('lostms').onkeydown = e => { if (e.key === 'Enter') $('lostset').click(); };
-$('cornerset').onclick = () => cmd('f ' + $('cornerms').value);
-$('cornerms').onkeydown = e => { if (e.key === 'Enter') $('cornerset').click(); };
+$('cornerset').onclick = () => cmd('f ' + $('cornermm').value);
+$('cornermm').onkeydown = e => { if (e.key === 'Enter') $('cornerset').click(); };
+$('turnset').onclick = () => cmd('h ' + $('turnticks').value);
+$('turnticks').onkeydown = e => { if (e.key === 'Enter') $('turnset').click(); };
+$('encreset').onclick = () => cmd('k');
+document.querySelectorAll('[data-quarters]').forEach(b => b.onclick = () => { ensureManual(); cmd('k'); cmd('u ' + b.dataset.quarters); });
+$('fwd100').onclick = () => { ensureManual(); cmd('k'); cmd('o 100'); };
 $('thdefault').onclick = () => cmd('e');
 $('revL').onchange = $('revR').onchange = () => cmd(`i ${+$('revL').checked} ${+$('revR').checked}`);
 $('dblread').onchange = e => cmd('a ' + (e.target.checked ? 1 : 0));

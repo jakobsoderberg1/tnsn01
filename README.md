@@ -11,7 +11,7 @@ A local web page that talks to the robot over the USB cable (Web Serial).
 On Linux you may need `sudo usermod -aG dialout $USER` (then log out and back in) to get access to the port.
 
 What it shows: raw sensor values with thresholds, the black pattern and line position, the wheel PWM
-(commanded, since there are no encoders), a 10 s chart, and route progress (current node, next node, items).
+(commanded) and the encoder tick counts, a 10 s chart, and route progress (current node, next node, items).
 
 What it controls:
 - **Mode**: maze route / line test / sensors only (motors off) / manual / motor test. This replaces the `#define`s at runtime.

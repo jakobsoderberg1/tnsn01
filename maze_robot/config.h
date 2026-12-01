@@ -28,6 +28,13 @@ const int SENSOR_PINS[8] = {A8, A9, A5, A4, A3, A2, A1, A0};
 #define LED_PIN 13
 
 
+// Wheel encoders (DFRobot FIT0458: 120:1 gearbox, 960 ticks per wheel turn on channel A).
+// Only channel A is used; the direction comes from the motor command.
+// Must be interrupt pins: on the Leonardo that is 0, 1, 2, 3 or 7.
+#define LEFT_ENCODER_PIN   2
+#define RIGHT_ENCODER_PIN  3
+
+
 // ======================= LINE SENSORS =======================
 // A sensor sees black when BLACK_DIRECTION * (reading - THRESHOLD) > 15
 // Measured: wood ~120-390, line ~850. Can be tuned live on the dashboard and saved there.
@@ -52,8 +59,10 @@ const int BLACK_DIRECTION[8] = {  1,   1,   1,   1,   1,   1,   1,   1};
 
 
 // ======================= NODES & TURNS =======================
-#define CORNER_FORWARD_MS     90  // after seeing a side line, drive on so the wheels stop on the corner. Adjustable on the dashboard
-#define MIN_SPIN_MS          150  // first part of a turn: spin blind at least this long
+#define TICKS_PER_MM        4.7   // encoder ticks per mm driven. 960 / (pi * 65 mm wheel); check with "forward 100 mm"
+#define CORNER_FORWARD_MM    60   // after seeing a side line, drive this far so the wheels stop on the corner (sensors -> axle = 6 cm). Dashboard
+#define TURN_90_TICKS       480   // encoder ticks per wheel for a 90 degree spin. Calibrate with the turn buttons on the dashboard
+#define MIN_SPIN_MS          150  // line-lost search only: spin blind at least this long
 #define IGNORE_AFTER_TURN_MS 250  // ignore side lines this long after a node, so it isn't counted twice
 
 
