@@ -510,6 +510,33 @@ bool itemAhead() {
 
 void pickUpItem() {
   waitMs(500);      // TODO: gripper. Leave the robot on the line, same heading.
+  stopMotors();
+
+  Serial.println("# Picking up item");
+
+  //lower the lifting arm
+  gripper1.write(0);
+  waitMs(700);
+  if (abortRequested) return;
+
+  //ppen the gripper
+  gripper2.write(50);
+  waitMs(700);
+  if (abortRequested) return;
+
+  //close the gripper around the item
+  gripper2.write(5);
+  waitMs(700);
+  if (abortRequested) return;
+
+  //lift the item
+  gripper1.write(100);
+  waitMs(700);
+  if (abortRequested) return;
+
+  stopMotors();
+
+  Serial.println("# Item picked up");
 }
 
 
