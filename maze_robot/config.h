@@ -12,7 +12,7 @@
 
 // ======================= PINS (Arduino Leonardo) =======================
 #define LEFT_MOTOR_PIN1   11
-#define LEFT_MOTOR_PIN2   10
+#define LEFT_MOTOR_PIN2   13   // not 10: the Servo library takes Timer1 (PWM on 9/10). 13 is PWM on Timer4
 #define RIGHT_MOTOR_PIN1   5
 #define RIGHT_MOTOR_PIN2   6
 
@@ -25,7 +25,16 @@
 // (D3 cannot read analog on the Leonardo, D4/D6/D8/D9/D10/D12 can.)
 const int SENSOR_PINS[8] = {A8, A9, A5, A4, A3, A2, A1, A0};
 
-#define LED_PIN 13
+// Status light: the RX LED (pin 13's LED now drives the left motor).
+// USB traffic from the dashboard can briefly override it.
+
+
+// Gripper servos. Any digital pin works (the Servo library uses Timer1, not PWM pins).
+// Power them from their own 5V supply with GND shared with the Arduino.
+#define GRIPPER_SERVO1_PIN   10
+#define GRIPPER_SERVO2_PIN    4
+#define GRIPPER_SERVO1_START 90   // angle at power-on. Check the mechanism can reach it before attaching!
+#define GRIPPER_SERVO2_START 90
 
 
 // Wheel encoders (DFRobot FIT0458: 120:1 gearbox, 960 ticks per wheel turn on channel A).
@@ -33,6 +42,16 @@ const int SENSOR_PINS[8] = {A8, A9, A5, A4, A3, A2, A1, A0};
 // Must be interrupt pins: on the Leonardo that is 0, 1, 2, 3 or 7.
 #define LEFT_ENCODER_PIN   2
 #define RIGHT_ENCODER_PIN  3
+
+
+// Ultrasonic distance sensor at the front (HC-SR04: VCC 5V, GND, Trig, Echo).
+// Echo is on an interrupt pin (7), so it is measured in the background, no waiting.
+// (On a non-interrupt pin a short pulseIn is used instead: the loop stalls up
+// to ~6 ms every SONAR_PERIOD_MS.)
+#define SONAR_TRIG_PIN    12
+#define SONAR_ECHO_PIN     7
+#define SONAR_PERIOD_MS   60    // time between pings (HC-SR04 needs >= 60 ms)
+#define SONAR_MAX_MM    1000    // farther than this counts as "nothing in front"
 
 
 // ======================= LINE SENSORS =======================

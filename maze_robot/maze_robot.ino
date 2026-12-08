@@ -19,6 +19,7 @@
 #include "config.h"
 #include "route.h"
 #include <EEPROM.h>
+#include <Servo.h>
 
 // =====================================================================
 // RUN STATE (controlled from the debug dashboard, see dashboard/)
@@ -77,6 +78,11 @@ void waitMs(unsigned long ms) {
 // MOTORS
 // =====================================================================
 
+// Status light on the RX LED (active low; RXLED1 = on)
+void statusLed(bool on) { if (on) RXLED1; else RXLED0; }
+
+Servo gripper1, gripper2;
+
 // speed > 0: pin1 LOW, PWM on pin2. speed < 0: the other way round.
 // Which of these is "forward" is set by LEFT/RIGHT_MOTOR_REVERSED.
 void setMotor(int pin1, int pin2, int speed) {
@@ -102,6 +108,45 @@ void rightTick() { rightTicks += rightDir; }
 // Copy the counts with interrupts off, so an ISR can't change them halfway through
 long leftCount()  { noInterrupts(); long v = leftTicks;  interrupts(); return v; }
 long rightCount() { noInterrupts(); long v = rightTicks; interrupts(); return v; }
+
+// Front distance sensor (HC-SR04). sonarService() sends a ping every
+// SONAR_PERIOD_MS; frontDistanceMm is the last result, -1 = nothing in range.
+// Sound: 0.343 mm/us, there and back -> mm = us / 5.83
+int frontDistanceMm = -1;
+const bool sonarUsesInterrupt = digitalPinToInterrupt(SONAR_ECHO_PIN) != NOT_AN_INTERRUPT;
+const unsigned long SONAR_TIMEOUT_US = SONAR_MAX_MM * 583UL / 100;
+volatile unsigned long echoStart = 0, echoUs = 0;
+volatile bool echoDone = false;
+volatile unsigned int echoPulses = 0;   // wiring check: counts every real echo pulse, even out of range
+unsigned long lastEchoUs = 0;          // raw width of the last pulse
+void echoChange() {
+  if (digitalRead(SONAR_ECHO_PIN)) echoStart = micros();
+  else {
+    unsigned long us = micros() - echoStart;
+    if (us < 100) return;              // glitch (motor noise, loose wire): a real echo is >= ~120 us (2 cm)
+    echoUs = us; echoDone = true; echoPulses++;
+  }
+}
+int echoToMm(unsigned long us) {
+  if (us == 0 || us > SONAR_TIMEOUT_US) return -1;
+  return us * 100UL / 583;
+}
+void sonarService() {
+  static unsigned long lastPing = 0;
+  static bool waiting = false;
+  if (sonarUsesInterrupt && waiting && echoDone) {
+    noInterrupts(); unsigned long us = echoUs; interrupts();
+    lastEchoUs = us;
+    frontDistanceMm = echoToMm(us);
+    waiting = false;
+  }
+  if (millis() - lastPing < SONAR_PERIOD_MS) return;
+  if (waiting) frontDistanceMm = -1;    // no echo at all since the last ping
+  lastPing = millis();
+  digitalWrite(SONAR_TRIG_PIN, HIGH); delayMicroseconds(10); digitalWrite(SONAR_TRIG_PIN, LOW);
+  if (sonarUsesInterrupt) { echoDone = false; waiting = true; }
+  else frontDistanceMm = echoToMm(pulseIn(SONAR_ECHO_PIN, HIGH, SONAR_TIMEOUT_US + 1000));  // +1 ms: echo starts ~0.5 ms after the ping
+}
 
 bool leftReversed  = LEFT_MOTOR_REVERSED;    // flip a wheel's direction (config.h / dashboard)
 bool rightReversed = RIGHT_MOTOR_REVERSED;
@@ -619,12 +664,12 @@ void resetMaze() {
   gapCrossed = false;
   ignoreSideLinesUntil = 0;
   lastError = lastLineError = lastCorrection = 0;
-  digitalWrite(LED_PIN, LOW);
+  statusLed(false);
 }
 
 // Runs every LOOP_MS
 void mazeRun() {
-  if (routeDone) { stopMotors(); digitalWrite(LED_PIN, HIGH); return; }
+  if (routeDone) { stopMotors(); statusLed(true); return; }
 
   readSensors();
 
@@ -726,6 +771,8 @@ void testLineFollow() {
 // Robot -> PC, one line each, space separated:
 //   T ms mode flags raw0..raw7 blackbits error steer reqL reqR outL outR
 //     scale fromNode toNode items pathIndex pathLength lineBlips leftTicks rightTicks
+//     frontDistanceMm (-1 = nothing in range) echoPulses lastEchoUs
+//     gripper1Angle gripper2Angle
 //   C thr0..thr7 dir0..dir7 DRIVE_SPEED TURN_SPEED SEARCH_SPEED default0..default7 lineLostMs
 //     cornerForwardMm turn90Ticks TICKS_PER_MM*1000
 //   anything else = log text
@@ -747,6 +794,7 @@ void testLineFollow() {
 //   u <q>    test: turn q quarter turns (+ left, - right)   o <mm>  test: drive forward
 //   i <L> <R>  reverse left / right motor (0|1)
 //   a <0|1>  read each sensor twice (less crosstalk)
+//   c <1|2> <angle>  move gripper servo 1 or 2 (0-180)
 //   t <i> <v>  threshold of sensor i (8 = all)        w  save thresholds   e  back to config.h
 // =====================================================================
 
@@ -794,7 +842,13 @@ void sendTelemetry() {
   Serial.print(' ');  Serial.print(pathLength);
   Serial.print(' ');  Serial.print(lineBlips);
   Serial.print(' ');  Serial.print(leftCount());
-  Serial.print(' ');  Serial.println(rightCount());
+  Serial.print(' ');  Serial.print(rightCount());
+  Serial.print(' ');  Serial.print(frontDistanceMm);
+  noInterrupts(); unsigned int pulses = echoPulses; interrupts();
+  Serial.print(' ');  Serial.print(pulses);
+  Serial.print(' ');  Serial.print(lastEchoUs);
+  Serial.print(' ');  Serial.print(gripper1.read());
+  Serial.print(' ');  Serial.println(gripper2.read());
 }
 
 // Read all sensors <n> times as fast as possible and print every scan:
@@ -860,6 +914,10 @@ void runCommand(char* cmd) {
               Serial.print("# corner forward "); Serial.print(cornerForwardMm); Serial.println(" mm"); break;
     case 'h': turn90Ticks = constrain(a, 1, 5000); sendConfig();
               Serial.print("# 90 degree turn = "); Serial.print(turn90Ticks); Serial.println(" ticks"); break;
+    case 'c': if (a == 1 || a == 2) {                        // c <servo 1|2> <angle 0-180> gripper
+                (a == 1 ? gripper1 : gripper2).write(constrain(b, 0, 180));
+              }
+              break;
     case 'k': noInterrupts(); leftTicks = rightTicks = 0; interrupts(); break;
     case 'u': testQuarters = constrain(a, -8, 8); break;
     case 'o': testForwardMm = constrain(a, 0, 2000); break;
@@ -893,6 +951,7 @@ void holdWhilePaused() {
     runMillis();
     readCommands();
     readSensors();
+    sonarService();
     sendTelemetry();
   }
   runMillis();
@@ -902,6 +961,7 @@ void holdWhilePaused() {
 // Call often, also from inside long moves (turns, waits)
 void debugService() {
   readCommands();
+  sonarService();
   if (stepping && (long)(runMillis() - stepEnd) >= 0) { stepping = false; paused = true; }
   sendTelemetry();
   if (paused && pausable()) holdWhilePaused();
@@ -934,18 +994,25 @@ void setup() {
   Serial.begin(115200);
   pinMode(LEFT_MOTOR_PIN1, OUTPUT);  pinMode(LEFT_MOTOR_PIN2, OUTPUT);
   pinMode(RIGHT_MOTOR_PIN1, OUTPUT); pinMode(RIGHT_MOTOR_PIN2, OUTPUT);
-  pinMode(LED_PIN, OUTPUT);
+  pinMode(LED_BUILTIN_RX, OUTPUT);
   pinMode(LEFT_ENCODER_PIN, INPUT_PULLUP);
   pinMode(RIGHT_ENCODER_PIN, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(LEFT_ENCODER_PIN), leftTick, RISING);
   attachInterrupt(digitalPinToInterrupt(RIGHT_ENCODER_PIN), rightTick, RISING);
+  pinMode(SONAR_TRIG_PIN, OUTPUT);
+  pinMode(SONAR_ECHO_PIN, INPUT);
+  if (sonarUsesInterrupt) attachInterrupt(digitalPinToInterrupt(SONAR_ECHO_PIN), echoChange, CHANGE);
   stopMotors();
+  gripper1.write(GRIPPER_SERVO1_START);   // set the angle first, so attach() doesn't jump to 90
+  gripper2.write(GRIPPER_SERVO2_START);
+  gripper1.attach(GRIPPER_SERVO1_PIN);
+  gripper2.attach(GRIPPER_SERVO2_PIN);
 
   // Blink 3 times on every start. If you see this in the middle of a run,
   // the Arduino reset itself (usually the battery voltage dropped).
   for (int i = 0; i < 3; i++) {
-    digitalWrite(LED_PIN, HIGH); delay(150);
-    digitalWrite(LED_PIN, LOW);  delay(150);
+    statusLed(true);  delay(150);
+    statusLed(false); delay(150);
   }
   Serial.println("Program started");
 
@@ -959,6 +1026,7 @@ void setup() {
   while (millis() - t0 < 3000 && !abortRequested) {
     readCommands();
     readSensors();
+    sonarService();
     sendTelemetry();
   }
 }
