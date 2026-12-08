@@ -35,6 +35,21 @@ const int SENSOR_PINS[8] = {A8, A9, A5, A4, A3, A2, A1, A0};
 #define GRIPPER_SERVO2_PIN    4
 #define GRIPPER_SERVO1_START 90   // angle at power-on. Check the mechanism can reach it before attaching!
 #define GRIPPER_SERVO2_START 90
+// Hard pulse limits in microseconds. Angles keep the standard scale (0 deg = 544 us,
+// 180 deg = 2400 us, ~10.3 us per degree), so these allow about -14 to +212 deg.
+// Widen carefully: past the servo's internal stop it stalls and gets hot.
+#define GRIPPER_PULSE_MIN   400
+#define GRIPPER_PULSE_MAX  2600
+
+// Pick-up angles (the dashboard's "Copy for config.h" gives these) and the
+// auto pick-up test in manual mode: stop when the sonar sees a piece this close,
+// then run the 4 steps with PICKUP_STEP_MS between them. The dashboard overrides these live.
+#define GRIP_CLAW_OPEN      50
+#define GRIP_CLAW_CLOSED     5
+#define GRIP_LIFT_FORWARD    0
+#define GRIP_LIFT_BACK     100
+#define PICKUP_TRIGGER_MM   60
+#define PICKUP_STEP_MS     600
 
 
 // Wheel encoders (DFRobot FIT0458: 120:1 gearbox, 960 ticks per wheel turn on channel A).

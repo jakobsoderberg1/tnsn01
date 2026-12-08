@@ -42,6 +42,11 @@
   .hint { color: var(--dim); font-size: 12px; margin-top: 6px; }
   kbd { background: #0d1014; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
   .modes button { padding: 6px 10px; }
+  .gpoints { display: grid; grid-template-columns: auto 70px auto auto; gap: 6px 8px; align-items: center; margin: 4px 0 10px; }
+  .gpoints button { padding: 4px 8px; } .dim { color: var(--dim); }
+  #gsteps { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 8px; }
+  .gstep { text-align: left; display: flex; flex-direction: column; gap: 2px; }
+  .gstep span { color: var(--dim); font-size: 11px; } .gstep.on span { color: #000; }
   #unsupported { display: none; background: #4a1c1c; padding: 10px 16px; }
 </style>
 </head>
@@ -218,38 +223,44 @@
   </section>
 
   <section>
-    <h2>Grippers</h2>
+    <h2>Gripper pick-up sequence</h2>
     <div class="row">
-      <label style="width:58px">servo 1</label>
-      <input type="range" id="grip1" min="0" max="180" value="90" style="flex:1">
-      <input type="number" id="grip1n" min="0" max="180" value="90">°
+      <label style="width:110px; white-space:nowrap">servo 1 (lift)</label>
+      <input type="range" id="grip1" min="-20" max="200" value="90" style="flex:1">
+      <input type="number" id="grip1n" min="-20" max="200" value="90">°
       <span class="pill" title="angle the robot reports">robot <b id="grip1r">–</b></span>
     </div>
     <div class="row">
-      <span style="width:58px"></span>
-      <button data-grip="1" data-pos="open">Open <span id="grip1open">–</span></button>
-      <button data-grip="1" data-pos="closed">Close <span id="grip1closed">–</span></button>
-      <button data-grip="1" data-save="open">Save as open</button>
-      <button data-grip="1" data-save="closed">Save as closed</button>
-    </div>
-    <div class="row">
-      <label style="width:58px">servo 2</label>
-      <input type="range" id="grip2" min="0" max="180" value="90" style="flex:1">
-      <input type="number" id="grip2n" min="0" max="180" value="90">°
+      <label style="width:110px; white-space:nowrap">servo 2 (claw)</label>
+      <input type="range" id="grip2" min="-20" max="200" value="90" style="flex:1">
+      <input type="number" id="grip2n" min="-20" max="200" value="90">°
       <span class="pill" title="angle the robot reports">robot <b id="grip2r">–</b></span>
     </div>
+    <div class="gpoints">
+      <label>claw open</label><input type="number" id="gpOpen" min="-20" max="200">°<button data-gcap="open" data-gs="2" title="take servo 2's current angle">← servo 2</button>
+      <label>claw closed</label><input type="number" id="gpClosed" min="-20" max="200">°<button data-gcap="closed" data-gs="2" title="take servo 2's current angle">← servo 2</button>
+      <label>lift forward</label><input type="number" id="gpFwd" min="-20" max="200">°<button data-gcap="fwd" data-gs="1" title="take servo 1's current angle">← servo 1</button>
+      <label>lift range</label><input type="number" id="gpRange" min="-180" max="180">°<span class="dim">back = <b id="gpBack">–</b>°</span>
+    </div>
+    <div id="gsteps"></div>
     <div class="row">
-      <span style="width:58px"></span>
-      <button data-grip="2" data-pos="open">Open <span id="grip2open">–</span></button>
-      <button data-grip="2" data-pos="closed">Close <span id="grip2closed">–</span></button>
-      <button data-grip="2" data-save="open">Save as open</button>
-      <button data-grip="2" data-save="closed">Save as closed</button>
+      <button id="gPrev">◀ Prev</button>
+      <button id="gNext" class="primary">Next ▶</button>
+      <button id="gPlay">Play all</button>
+      <input type="number" id="gDelay" min="100" max="5000" step="100" value="700"><label>ms per step</label>
     </div>
     <div class="row">
-      <button id="gripOpenAll">Open both</button>
-      <button id="gripCloseAll">Close both</button>
+      <button id="gCopy" title="copy the angles as #defines for config.h">Copy for config.h</button>
     </div>
-    <div class="hint">Drag a slider to find the angles, then <b>Save as open / closed</b>. The angles are stored in this browser (not on the robot) so you can copy them into the code later. Servos start at GRIPPER_SERVO*_START from config.h.</div>
+    <div class="row" style="border-top:1px solid var(--line); padding-top:10px">
+      <b style="width:100%">Auto pick-up</b>
+      <label>trigger at</label><input type="number" id="pkMm" min="10" max="1000" step="5"><label>mm</label>
+      <button id="pkArm" class="primary" title="G">Arm <kbd>G</kbd></button>
+      <span class="pill" id="pkState">off</span>
+      <button id="pkSave" title="keep angles, trigger distance and ms per step on the robot (for runs without the dashboard)">Save on robot</button>
+    </div>
+    <div class="hint" style="margin-top:0">Arm puts the arm forward with the claw open. Drive with <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> (manual) or run Line test; when the sonar sees something within the trigger distance (2 pings in a row) the robot stops and runs steps 1-4, using "ms per step" above. The wheels are locked during steps 1-2 and free again from step 3 (lift): in line test it then follows the line on by itself. It only watches while driving or following a straight line, not during turns. The log shows the distance it fired at. Arming is one pick-up at a time.<br><b>Maze route</b> always watches (no arming) until it carries ITEMS_TO_RESCUE, and goes back to the ready position after each one. Connecting sends these settings to the robot; <b>Save on robot</b> keeps them for runs without the dashboard.</div>
+    <div class="hint">Tune with the sliders, take an angle with <b>← servo</b> or type it. Click a step (or Prev / Next) to move there. Changing a number re-sends the current step, so you can fine-tune in place. Range is signed: negative swings the other way. Stored in this browser.</div>
   </section>
 
   <section>
@@ -310,6 +321,7 @@ $('connect').onclick = async () => {
     readLoop();
     await send('?');
     await send('v ' + $('scale').value);
+    await sendPoints(); await sendPickup(false);   // the dashboard's pick-up tuning wins
   } catch (e) { log('connect failed: ' + e.message, 'sys'); port = null; }
 };
 
@@ -376,6 +388,7 @@ function handleLine(line) {
       dist: p.length > 28 ? n(28) : null,
       echoes: p.length > 30 ? n(29) : null, echoUs: p.length > 30 ? n(30) : null,
       grip: p.length > 32 ? [n(31), n(32)] : null,
+      pickup: p.length > 33 ? n(33) : null,
     };
     t.paused = !!(t.flags & 1);
     rawHist.push(t.raw); if (rawHist.length > 20) rawHist.shift();
@@ -418,25 +431,14 @@ $('clearlog').onclick = () => $('log').innerHTML = '';
 setInterval(() => { $('rate').textContent = frames + ' Hz'; frames = 0; }, 1000);
 
 // ---------------------------------------------------------------- grippers
-const gripPos = JSON.parse(localStorage.getItem('gripPos') || '{}');   // {"1": {open, closed}, "2": {...}}
+// servo 1 = lift arm, servo 2 = claw (as in pickUpItem() on the robot)
 const gripSent = {}, gripTimer = {};
 function sendGrip(s, angle) {             // throttled: at most one command per 50 ms per servo
-  angle = Math.max(0, Math.min(180, Math.round(angle)));
+  angle = Math.max(-20, Math.min(200, Math.round(angle)));   // robot clamps to GRIPPER_PULSE_MIN/MAX
   $('grip' + s).value = angle; $('grip' + s + 'n').value = angle;
   gripSent[s] = angle;
   if (gripTimer[s]) return;
   gripTimer[s] = setTimeout(() => { gripTimer[s] = null; cmd(`c ${s} ${gripSent[s]}`, true); }, 50);
-}
-function showGripPos() {
-  for (const s of [1, 2]) for (const pos of ['open', 'closed']) {
-    const v = gripPos[s] && gripPos[s][pos];
-    $(`grip${s}${pos}`).textContent = v === undefined ? '–' : `(${v}°)`;
-  }
-}
-function gotoGrip(s, pos) {
-  const v = gripPos[s] && gripPos[s][pos];
-  if (v === undefined) { log(`servo ${s}: no "${pos}" angle saved yet`, 'sys'); return; }
-  log(`> servo ${s} ${pos} (${v}°)`, 'me'); sendGrip(s, v);
 }
 let gripSynced = false;
 function updateGrippers(angles) {
@@ -451,17 +453,105 @@ for (const s of [1, 2]) {
   $('grip' + s).oninput = e => sendGrip(s, +e.target.value);
   $('grip' + s + 'n').onchange = e => sendGrip(s, +e.target.value);
 }
-document.querySelectorAll('[data-grip]').forEach(b => b.onclick = () => {
-  const s = b.dataset.grip;
-  if (b.dataset.pos) return gotoGrip(s, b.dataset.pos);
-  (gripPos[s] = gripPos[s] || {})[b.dataset.save] = +$('grip' + s).value;
-  localStorage.setItem('gripPos', JSON.stringify(gripPos));
-  log(`servo ${s}: ${b.dataset.save} = ${gripPos[s][b.dataset.save]}°`, 'sys');
-  showGripPos();
+
+// the four points; old per-servo "open/closed" saves seed the claw angles
+const oldPos = JSON.parse(localStorage.getItem('gripPos') || '{}');
+const gp = Object.assign({ open: oldPos[2]?.open ?? 50, closed: oldPos[2]?.closed ?? 5, fwd: 0, range: 100 },
+                         JSON.parse(localStorage.getItem('gripPoints') || '{}'));
+const gpInputs = { open: 'gpOpen', closed: 'gpClosed', fwd: 'gpFwd', range: 'gpRange' };
+const gBack = () => Math.max(-20, Math.min(200, gp.fwd + gp.range));
+const gSteps = [
+  { name: 'Open, forward',          lift: () => gp.fwd, claw: () => gp.open },
+  { name: 'Close, forward',         lift: () => gp.fwd, claw: () => gp.closed },
+  { name: 'Closed, lift to back',   lift: gBack,        claw: () => gp.closed },
+  { name: 'Release at back',        lift: gBack,        claw: () => gp.open },
+];
+let gStep = -1, gPlayTimer = null;
+
+function renderGrip() {
+  for (const k in gpInputs) $(gpInputs[k]).value = gp[k];
+  $('gpBack').textContent = gBack();
+  $('gsteps').innerHTML = '';
+  gSteps.forEach((st, i) => {
+    const b = document.createElement('button');
+    b.className = 'gstep' + (i === gStep ? ' on' : '');
+    b.innerHTML = `<b>${i + 1}</b> ${st.name}<span>lift ${st.lift()}° · claw ${st.claw()}°</span>`;
+    b.onclick = () => { stopPlay(); gotoStep(i); };
+    $('gsteps').appendChild(b);
+  });
+}
+function gotoStep(i) {
+  gStep = i;
+  const st = gSteps[i];
+  log(`> grip step ${i + 1}: ${st.name} (lift ${st.lift()}°, claw ${st.claw()}°)`, 'me');
+  sendGrip(1, st.lift()); sendGrip(2, st.claw());
+  renderGrip();
+}
+function saveGrip() {
+  localStorage.setItem('gripPoints', JSON.stringify(gp));
+  if (typeof pkState !== 'undefined' && pkState) sendPoints();
+  renderGrip();
+  if (gStep >= 0) { const st = gSteps[gStep]; sendGrip(1, st.lift()); sendGrip(2, st.claw()); }   // live tuning
+}
+for (const k in gpInputs) $(gpInputs[k]).onchange = e => {
+  const v = Math.round(+e.target.value);
+  gp[k] = k === 'range' ? Math.max(-220, Math.min(220, v)) : Math.max(-20, Math.min(200, v));
+  saveGrip();
+};
+document.querySelectorAll('[data-gcap]').forEach(b => b.onclick = () => {
+  gp[b.dataset.gcap] = +$('grip' + b.dataset.gs).value;
+  log(`gripper: ${b.dataset.gcap} = ${gp[b.dataset.gcap]}°`, 'sys');
+  saveGrip();
 });
-$('gripOpenAll').onclick = () => { gotoGrip(1, 'open'); gotoGrip(2, 'open'); };
-$('gripCloseAll').onclick = () => { gotoGrip(1, 'closed'); gotoGrip(2, 'closed'); };
-showGripPos();
+function stopPlay() { clearTimeout(gPlayTimer); gPlayTimer = null; $('gPlay').textContent = 'Play all'; }
+$('gPrev').onclick = () => { stopPlay(); gotoStep(gStep <= 0 ? gSteps.length - 1 : gStep - 1); };
+$('gNext').onclick = () => { stopPlay(); gotoStep((gStep + 1) % gSteps.length); };
+$('gPlay').onclick = () => {
+  if (gPlayTimer) return stopPlay();
+  $('gPlay').textContent = 'Stop';
+  let i = 0;
+  const tick = () => {
+    gotoStep(i++);
+    gPlayTimer = i < gSteps.length ? setTimeout(tick, +$('gDelay').value || 700) : null;
+    if (!gPlayTimer) $('gPlay').textContent = 'Play all';
+  };
+  tick();
+};
+$('gCopy').onclick = () => {
+  const txt = `#define GRIP_CLAW_OPEN    ${gp.open}\n#define GRIP_CLAW_CLOSED  ${gp.closed}\n` +
+              `#define GRIP_LIFT_FORWARD ${gp.fwd}\n#define GRIP_LIFT_BACK    ${gBack()}\n`;
+  navigator.clipboard.writeText(txt).then(() => log('copied:\n' + txt, 'sys'), () => log(txt, 'sys'));
+};
+renderGrip();
+
+// auto pick-up: the robot watches the sonar and runs the steps itself (y / Y commands)
+let pkMm = +(localStorage.getItem('pickupMm') || 60), pkState = 0;
+$('pkMm').value = pkMm;
+const sendPoints = () => send(`Y ${gp.open} ${gp.closed} ${gp.fwd} ${gBack()}`);
+const sendPickup = on => send(`y ${on ? 1 : 0} ${pkMm} ${+$('gDelay').value || 700}`);
+function armPickup(on) {
+  if (on) { stopPlay(); sendPoints(); gStep = 0; renderGrip(); }
+  sendPickup(on);
+  log(on ? `> auto pick-up armed, trigger ${pkMm} mm` : '> auto pick-up off', 'me');
+}
+$('pkArm').onclick = () => armPickup(pkState === 0);
+$('pkSave').onclick = async () => { await sendPoints(); await sendPickup(pkState === 1); cmd('W'); };
+$('pkMm').onchange = e => {
+  pkMm = Math.max(10, Math.min(1000, Math.round(+e.target.value)));
+  e.target.value = pkMm; localStorage.setItem('pickupMm', pkMm);
+  if (pkState === 1) sendPickup(true);
+};
+$('gDelay').addEventListener('change', () => { if (pkState === 1) sendPickup(true); });
+function updatePickup(st) {
+  const maze = t && t.mode === 0;
+  const label = st > 1 ? `step ${st - 1} / 4` : st === 1 ? 'armed, watching' : maze ? 'maze: watching' : 'off';
+  if (st === pkState && $('pkState').textContent === label) return;
+  pkState = st;
+  $('pkState').textContent = label;
+  $('pkState').className = 'pill' + (st === 1 || (maze && st === 0) ? ' ok' : st > 1 ? ' paused' : '');
+  $('pkArm').innerHTML = st === 0 ? 'Arm <kbd>G</kbd>' : 'Disarm <kbd>G</kbd>';
+  if (st > 1) { gStep = st - 2; renderGrip(); }
+}
 
 // ---------------------------------------------------------------- front distance
 const distHist = [];   // {time, mm}, last 10 s; mm = -1 means nothing in range
@@ -511,6 +601,7 @@ function updateText() {
   }
   if (t.dist !== null) updateDistance(t.dist);
   if (t.grip) updateGrippers(t.grip);
+  if (t.pickup !== null) updatePickup(t.pickup);
   if (t.echoes !== null) { $('echoes').textContent = t.echoes; $('echoUs').textContent = t.echoUs + ' µs'; }
   $('bits').textContent = t.bits; $('err').textContent = t.err; $('steer').textContent = t.steer;
   $('from').textContent = t.from; $('to').textContent = t.to;
@@ -781,6 +872,7 @@ addEventListener('keydown', e => {
   else if (k === 'r') cmd('r');
   else if (k === '.') $('step').click();
   else if (k === 'n') cmd('n');
+  else if (k === 'g') $('pkArm').click();
 });
 addEventListener('keyup', e => { const d = KEYS[e.key.toLowerCase()]; if (d) manual.release(d); });
 addEventListener('blur', () => manual.held.size && manual.clear());

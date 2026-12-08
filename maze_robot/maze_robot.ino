@@ -13,7 +13,9 @@
       line comes back; at H, which has no line at all, drive to its centre, turn
       there and drive out
 
-  After ITEMS_TO_RESCUE items it takes the shortest way back to the start.
+  Items: while following a straight line the front sonar watches for a piece;
+  closer than pickupTriggerMm the robot stops, grabs it (4 gripper steps) and
+  drives on. After ITEMS_TO_RESCUE items it takes the shortest way back to the start.
 */
 
 #include "config.h"
@@ -83,6 +85,47 @@ void statusLed(bool on) { if (on) RXLED1; else RXLED0; }
 
 Servo gripper1, gripper2;
 
+// Angles may go below 0 / above 180 (down to the pulse limits in config.h).
+// Same scale as Servo.write(): 0 deg = 544 us, 180 deg = 2400 us.
+void gripperWrite(Servo& s, int deg) {
+  long us = lround(544 + deg * (2400.0 - 544) / 180);
+  s.writeMicroseconds(constrain(us, GRIPPER_PULSE_MIN, GRIPPER_PULSE_MAX));
+}
+int gripperAngle(Servo& s) {
+  return lround((s.readMicroseconds() - 544) * 180.0 / (2400 - 544));
+}
+
+// Auto pick-up test (manual mode): drive around with the dashboard; when the
+// sonar sees a piece within pickupTriggerMm the robot stops and runs
+//   1 open, forward   2 close, forward   3 closed, lift to back   4 release at back
+// with pickupStepMs between steps. Wheels are locked during steps 1-2 only.
+// pickupState: 0 off, 1 armed (watching), 2..5 = doing step 1..4
+uint8_t pickupState = 0;
+int pickupTriggerMm = PICKUP_TRIGGER_MM;
+int pickupStepMs = PICKUP_STEP_MS;
+int gripOpen = GRIP_CLAW_OPEN, gripClosed = GRIP_CLAW_CLOSED;
+int liftForward = GRIP_LIFT_FORWARD, liftBack = GRIP_LIFT_BACK;
+unsigned long pickupStepAt = 0;       // robot time: pause / slow motion apply
+bool gripperNeedsReady = true;        // maze: move to the ready position before driving
+unsigned long runMillis();
+void applyMotors();
+
+void gripperReady() { gripperWrite(gripper1, liftForward); gripperWrite(gripper2, gripOpen); }   // = step 1
+void pickupArm(bool on) {
+  if (pickupState > 1) return;        // a pick-up is running: let it finish
+  pickupState = on ? 1 : 0;
+  if (on) gripperReady();
+}
+void pickupStep(uint8_t step) {   // 1..4
+  pickupState = step + 1;
+  pickupStepAt = runMillis();
+  gripperWrite(gripper1, step <= 2 ? liftForward : liftBack);
+  gripperWrite(gripper2, (step == 1 || step == 4) ? gripOpen : gripClosed);
+  Serial.print("# pickup step "); Serial.println(step);
+  applyMotors();     // lock / unlock the wheels right away
+}
+bool pickupLocksWheels() { return pickupState == 2 || pickupState == 3; }
+
 // speed > 0: pin1 LOW, PWM on pin2. speed < 0: the other way round.
 // Which of these is "forward" is set by LEFT/RIGHT_MOTOR_REVERSED.
 void setMotor(int pin1, int pin2, int speed) {
@@ -119,6 +162,7 @@ volatile unsigned long echoStart = 0, echoUs = 0;
 volatile bool echoDone = false;
 volatile unsigned int echoPulses = 0;   // wiring check: counts every real echo pulse, even out of range
 unsigned long lastEchoUs = 0;          // raw width of the last pulse
+unsigned int sonarReadings = 0;        // +1 for every new distance result
 void echoChange() {
   if (digitalRead(SONAR_ECHO_PIN)) echoStart = micros();
   else {
@@ -139,13 +183,14 @@ void sonarService() {
     lastEchoUs = us;
     frontDistanceMm = echoToMm(us);
     waiting = false;
+    sonarReadings++;
   }
   if (millis() - lastPing < SONAR_PERIOD_MS) return;
-  if (waiting) frontDistanceMm = -1;    // no echo at all since the last ping
+  if (waiting) { frontDistanceMm = -1; sonarReadings++; }   // no echo at all since the last ping
   lastPing = millis();
   digitalWrite(SONAR_TRIG_PIN, HIGH); delayMicroseconds(10); digitalWrite(SONAR_TRIG_PIN, LOW);
   if (sonarUsesInterrupt) { echoDone = false; waiting = true; }
-  else frontDistanceMm = echoToMm(pulseIn(SONAR_ECHO_PIN, HIGH, SONAR_TIMEOUT_US + 1000));  // +1 ms: echo starts ~0.5 ms after the ping
+  else { frontDistanceMm = echoToMm(pulseIn(SONAR_ECHO_PIN, HIGH, SONAR_TIMEOUT_US + 1000)); sonarReadings++; }  // +1 ms: echo starts ~0.5 ms after the ping
 }
 
 bool leftReversed  = LEFT_MOTOR_REVERSED;    // flip a wheel's direction (config.h / dashboard)
@@ -153,8 +198,9 @@ bool rightReversed = RIGHT_MOTOR_REVERSED;
 int requestedLeft = 0, requestedRight = 0;   // what the program asks for
 int outputLeft = 0, outputRight = 0;         // what the motors actually get
 
+bool pickupLocksWheels();
 void applyMotors() {
-  bool hold = paused && pausable();
+  bool hold = (paused && pausable()) || pickupLocksWheels();   // pick-up steps 1-2: stand still
   int scale = pausable() ? speedScale : 100;
   outputLeft  = hold ? 0 : (long)requestedLeft  * scale / 100;
   outputRight = hold ? 0 : (long)requestedRight * scale / 100;
@@ -192,6 +238,27 @@ extern int lineLostMs;
 extern int cornerForwardMm;
 extern int turn90Ticks;
 const uint16_t EEPROM_MAGIC = 0x7E54;   // change when SavedThresholds changes
+
+// Pick-up settings, tuned on the dashboard ("Save on robot", W command)
+const uint16_t PICKUP_MAGIC = 0x9C01;
+const int PICKUP_EEPROM_ADDR = 128;    // after SavedThresholds
+struct SavedPickup {
+  uint16_t magic;
+  int open, closed, forward, back, triggerMm, stepMs;
+};
+bool loadPickup() {
+  SavedPickup p;
+  EEPROM.get(PICKUP_EEPROM_ADDR, p);
+  if (p.magic != PICKUP_MAGIC) return false;
+  gripOpen = p.open; gripClosed = p.closed; liftForward = p.forward; liftBack = p.back;
+  pickupTriggerMm = constrain(p.triggerMm, 10, SONAR_MAX_MM);
+  pickupStepMs = constrain(p.stepMs, 50, 5000);
+  return true;
+}
+void savePickup() {
+  SavedPickup p = { PICKUP_MAGIC, gripOpen, gripClosed, liftForward, liftBack, pickupTriggerMm, pickupStepMs };
+  EEPROM.put(PICKUP_EEPROM_ADDR, p);
+}
 
 struct SavedThresholds {
   uint16_t magic;
@@ -500,44 +567,6 @@ void computeWayHome() {
 }
 
 
-// =====================================================================
-// RESCUE (TODO: sensor + gripper)
-// =====================================================================
-
-bool itemAhead() {
-  return false;     // TODO: e.g. IR distance sensor sees a cylinder close in front
-}
-
-void pickUpItem() {
-  waitMs(500);      // TODO: gripper. Leave the robot on the line, same heading.
-  stopMotors();
-
-  Serial.println("# Picking up item");
-
-  //lower the lifting arm
-  gripper1.write(0);
-  waitMs(700);
-  if (abortRequested) return;
-
-  //ppen the gripper
-  gripper2.write(50);
-  waitMs(700);
-  if (abortRequested) return;
-
-  //close the gripper around the item
-  gripper2.write(5);
-  waitMs(700);
-  if (abortRequested) return;
-
-  //lift the item
-  gripper1.write(100);
-  waitMs(700);
-  if (abortRequested) return;
-
-  stopMotors();
-
-  Serial.println("# Item picked up");
-}
 
 
 // =====================================================================
@@ -686,6 +715,8 @@ void resetMaze() {
   goingHome = false;
   routeDone = false;
   itemsCarried = 0;
+  pickupState = 0;
+  gripperNeedsReady = true;
   sideLineCount = 0;
   lineGone = false;
   gapCrossed = false;
@@ -700,12 +731,7 @@ void mazeRun() {
 
   readSensors();
 
-  if (itemAhead()) {
-    stopMotors();
-    pickUpItem();
-    itemsCarried++;
-    Serial.print("Item "); Serial.println(itemsCarried);
-  }
+  if (gripperNeedsReady) { gripperReady(); gripperNeedsReady = false; }   // arm forward + claw open
 
   bool deadEndAhead = isDeadEnd(path[pathIndex + 1]);
   sideLineCount = sideLineSeen() ? sideLineCount + 1 : 0;
@@ -732,6 +758,7 @@ void mazeRun() {
     return;
   }
 
+  pickupCheck();     // piece ahead: stop, grab, drive on (wheels free again from step 3)
   followLine();
 }
 
@@ -788,6 +815,7 @@ void testLineFollow() {
     return;
   }
 
+  pickupCheck();     // stops for a piece; following resumes by itself once it lifts (step 3)
   followLine();
 }
 
@@ -799,7 +827,7 @@ void testLineFollow() {
 //   T ms mode flags raw0..raw7 blackbits error steer reqL reqR outL outR
 //     scale fromNode toNode items pathIndex pathLength lineBlips leftTicks rightTicks
 //     frontDistanceMm (-1 = nothing in range) echoPulses lastEchoUs
-//     gripper1Angle gripper2Angle
+//     gripper1Angle gripper2Angle pickupState (0 off, 1 armed, 2-5 step 1-4)
 //   C thr0..thr7 dir0..dir7 DRIVE_SPEED TURN_SPEED SEARCH_SPEED default0..default7 lineLostMs
 //     cornerForwardMm turn90Ticks TICKS_PER_MM*1000
 //   anything else = log text
@@ -821,7 +849,10 @@ void testLineFollow() {
 //   u <q>    test: turn q quarter turns (+ left, - right)   o <mm>  test: drive forward
 //   i <L> <R>  reverse left / right motor (0|1)
 //   a <0|1>  read each sensor twice (less crosstalk)
-//   c <1|2> <angle>  move gripper servo 1 or 2 (0-180)
+//   c <1|2> <angle>  move gripper servo 1 or 2 (may be <0, see GRIPPER_PULSE_MIN)
+//   y <0|1> <mm> <ms>  pick-up: arm (manual / line test; maze watches always), trigger distance, time per step
+//   Y <open> <closed> <fwd> <back>  pick-up angles (claw open/closed, lift forward/back)
+//   W        save pick-up angles, trigger distance and step time on the robot
 //   t <i> <v>  threshold of sensor i (8 = all)        w  save thresholds   e  back to config.h
 // =====================================================================
 
@@ -874,8 +905,9 @@ void sendTelemetry() {
   noInterrupts(); unsigned int pulses = echoPulses; interrupts();
   Serial.print(' ');  Serial.print(pulses);
   Serial.print(' ');  Serial.print(lastEchoUs);
-  Serial.print(' ');  Serial.print(gripper1.read());
-  Serial.print(' ');  Serial.println(gripper2.read());
+  Serial.print(' ');  Serial.print(gripperAngle(gripper1));
+  Serial.print(' ');  Serial.print(gripperAngle(gripper2));
+  Serial.print(' ');  Serial.println(pickupState);
 }
 
 // Read all sensors <n> times as fast as possible and print every scan:
@@ -901,6 +933,7 @@ void runCommand(char* cmd) {
   long a = strtol(p, &p, 10);
   long b = strtol(p, &p, 10);
   long c = strtol(p, &p, 10);
+  long d = strtol(p, &p, 10);
 
   switch (op) {
     case '?': telemetryOn = true; sendConfig(); break;
@@ -915,6 +948,7 @@ void runCommand(char* cmd) {
     case 'm': if (a >= MODE_MAZE && a <= MODE_MOTOR_TEST && a != mode) {
                 mode = a; abortRequested = true; resetPending = true;
                 stepping = false; manualLeft = manualRight = 0;
+                pickupState = 0;                             // never leave the wheels locked
                 Serial.print("# mode "); Serial.println(mode);
               }
               break;
@@ -923,7 +957,7 @@ void runCommand(char* cmd) {
     case 'j': manualLeft = constrain(a, -255, 255); manualRight = constrain(b, -255, 255);
               manualUntil = millis() + constrain(c, 0, 5000); break;
     case 'x': paused = true; stepping = false; pauseAtNextNode = false;
-              manualLeft = manualRight = 0; manualUntil = millis(); break;
+              manualLeft = manualRight = 0; manualUntil = millis(); pickupState = 0; break;
     case 'z': abortRequested = true; resetPending = true; Serial.println("# route reset"); break;
     case 't': if (a >= 0 && a <= 8) {                        // t <sensor 0-7, or 8 = all> <value>
                 for (int i = 0; i < 8; i++) if (a == 8 || a == i) threshold[i] = constrain(b, 0, 1023);
@@ -941,10 +975,15 @@ void runCommand(char* cmd) {
               Serial.print("# corner forward "); Serial.print(cornerForwardMm); Serial.println(" mm"); break;
     case 'h': turn90Ticks = constrain(a, 1, 5000); sendConfig();
               Serial.print("# 90 degree turn = "); Serial.print(turn90Ticks); Serial.println(" ticks"); break;
-    case 'c': if (a == 1 || a == 2) {                        // c <servo 1|2> <angle 0-180> gripper
-                (a == 1 ? gripper1 : gripper2).write(constrain(b, 0, 180));
+    case 'c': if (a == 1 || a == 2) {                        // c <servo 1|2> <angle> gripper, may be <0 / >180
+                gripperWrite(a == 1 ? gripper1 : gripper2, constrain(b, -90, 270));
               }
               break;
+    case 'y': pickupTriggerMm = constrain(b, 10, SONAR_MAX_MM);          // y <0|1> <mm> <ms> auto pick-up
+              pickupStepMs = constrain(c, 50, 5000);
+              pickupArm(a != 0); break;
+    case 'Y': gripOpen = a; gripClosed = b; liftForward = c; liftBack = d; break;   // Y <open> <closed> <fwd> <back>
+    case 'W': savePickup(); Serial.println("# pick-up settings saved on the robot"); break;
     case 'k': noInterrupts(); leftTicks = rightTicks = 0; interrupts(); break;
     case 'u': testQuarters = constrain(a, -8, 8); break;
     case 'o': testForwardMm = constrain(a, 0, 2000); break;
@@ -986,9 +1025,40 @@ void holdWhilePaused() {
 }
 
 // Call often, also from inside long moves (turns, waits)
+// Armed and a piece in front? Called only where a stop is fine: manual driving and
+// straight line following (not in turns, where the sonar would see walls).
+void pickupCheck() {
+  static unsigned int seen = 0;
+  static uint8_t hits = 0;
+  bool mazeWatching = mode == MODE_MAZE && pickupState == 0 && !goingHome && itemsCarried < ITEMS_TO_RESCUE;
+  if (!(pickupState == 1 || mazeWatching) || sonarReadings == seen) return;
+  seen = sonarReadings;
+  // two readings in a row, so one noisy echo doesn't trigger it
+  hits = (frontDistanceMm >= 0 && frontDistanceMm <= pickupTriggerMm) ? hits + 1 : 0;
+  if (hits >= 2) {
+    hits = 0;
+    manualLeft = manualRight = 0; stopMotors();
+    Serial.print("# piece at "); Serial.print(frontDistanceMm); Serial.println(" mm");
+    if (mode == MODE_MAZE) { itemsCarried++; Serial.print("Item "); Serial.println(itemsCarried); }
+    pickupStep(1);
+  }
+}
+
+// Steps the running pick-up along (from debugService, so also inside long moves)
+void pickupService() {
+  if (pickupState >= 2 && runMillis() - pickupStepAt >= (unsigned long)pickupStepMs) {
+    if (pickupState < 5) pickupStep(pickupState);       // state n = step n-1, so this is the next step
+    else {
+      pickupState = 0; Serial.println("# pickup done");
+      if (mode == MODE_MAZE && itemsCarried < ITEMS_TO_RESCUE) gripperReady();   // ready for the next one
+    }
+  }
+}
+
 void debugService() {
   readCommands();
   sonarService();
+  pickupService();
   if (stepping && (long)(runMillis() - stepEnd) >= 0) { stepping = false; paused = true; }
   sendTelemetry();
   if (paused && pausable()) holdWhilePaused();
@@ -1009,7 +1079,8 @@ void manualRun() {
   if ((long)(millis() - manualUntil) >= 0) manualLeft = manualRight = 0;
   readSensors();
   lineError();
-  drive(manualLeft, manualRight);
+  pickupCheck();
+  drive(manualLeft, manualRight);          // held at 0 by applyMotors() while grabbing
 }
 
 
@@ -1030,10 +1101,10 @@ void setup() {
   pinMode(SONAR_ECHO_PIN, INPUT);
   if (sonarUsesInterrupt) attachInterrupt(digitalPinToInterrupt(SONAR_ECHO_PIN), echoChange, CHANGE);
   stopMotors();
-  gripper1.write(GRIPPER_SERVO1_START);   // set the angle first, so attach() doesn't jump to 90
-  gripper2.write(GRIPPER_SERVO2_START);
-  gripper1.attach(GRIPPER_SERVO1_PIN);
-  gripper2.attach(GRIPPER_SERVO2_PIN);
+  gripperWrite(gripper1, GRIPPER_SERVO1_START);   // set the angle first, so attach() doesn't jump to 90
+  gripperWrite(gripper2, GRIPPER_SERVO2_START);
+  gripper1.attach(GRIPPER_SERVO1_PIN, GRIPPER_PULSE_MIN, GRIPPER_PULSE_MAX);   // limits only; angles use gripperWrite()
+  gripper2.attach(GRIPPER_SERVO2_PIN, GRIPPER_PULSE_MIN, GRIPPER_PULSE_MAX);
 
   // Blink 3 times on every start. If you see this in the middle of a run,
   // the Arduino reset itself (usually the battery voltage dropped).
@@ -1046,6 +1117,7 @@ void setup() {
   computeWayHome();
   loadRoute();
   Serial.println(loadThresholds() ? "Settings: saved on robot" : "Settings: config.h");
+  Serial.println(loadPickup() ? "Pick-up: saved on robot" : "Pick-up: config.h");
 
   // 3 s to put the robot down: at the start, on the line, facing WEST.
   // The dashboard already works during this time.
