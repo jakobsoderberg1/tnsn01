@@ -95,11 +95,11 @@ int gripperAngle(Servo& s) {
   return lround((s.readMicroseconds() - 544) * 180.0 / (2400 - 544));
 }
 
-// Auto pick-up test (manual mode): drive around with the dashboard; when the
-// sonar sees a piece within pickupTriggerMm the robot stops and runs
-//   1 open, forward   2 close, forward   3 closed, lift to back   4 release at back
-// with pickupStepMs between steps. Wheels are locked during steps 1-2 only.
-// pickupState: 0 off, 1 armed (watching), 2..5 = doing step 1..4
+// Auto pick-up: when the sonar sees a piece within pickupTriggerMm the robot stops and runs
+//   1 open, forward (settle)  2 close, forward  3 closed, lift to back
+//   4 release at back         5 return arm to forward (open)
+// with pickupStepMs between steps. Wheels stay stopped for the entire sequence.
+// pickupState: 0 off, 1 armed (watching), 2..5 = doing step 1..4, 6 = returning arm
 uint8_t pickupState = 0;
 int pickupTriggerMm = PICKUP_TRIGGER_MM;
 int pickupStepMs = PICKUP_STEP_MS;
@@ -110,7 +110,37 @@ bool gripperNeedsReady = true;        // maze: move to the ready position before
 unsigned long runMillis();
 void applyMotors();
 
-void gripperReady() { gripperWrite(gripper1, liftForward); gripperWrite(gripper2, gripOpen); }   // = step 1
+// Smoothly ramp gripper servos toward targets (avoids sudden inrush spikes on the power bank)
+int liftCur = GRIPPER_SERVO1_START, liftTarget = GRIPPER_SERVO1_START;
+int clawCur = GRIPPER_SERVO2_START, clawTarget = GRIPPER_SERVO2_START;
+unsigned long lastRampMs = 0;
+
+void gripperSetImmediate(int lift, int claw) {
+  liftCur = liftTarget = lift;
+  clawCur = clawTarget = claw;
+  gripperWrite(gripper1, lift);
+  gripperWrite(gripper2, claw);
+}
+
+void gripperRampService() {
+  unsigned long now = runMillis();
+  if (now - lastRampMs < 20) return;    // 3 deg every 20 ms (~150 deg/s, smooth like dragging the slider)
+  lastRampMs = now;
+  const int stepDeg = 3;
+  if (liftCur != liftTarget) {
+    if (abs(liftTarget - liftCur) <= stepDeg) liftCur = liftTarget;
+    else liftCur += (liftTarget > liftCur) ? stepDeg : -stepDeg;
+    gripperWrite(gripper1, liftCur);
+  }
+  if (clawCur != clawTarget) {
+    if (abs(clawTarget - clawCur) <= stepDeg) clawCur = clawTarget;
+    else clawCur += (clawTarget > clawCur) ? stepDeg : -stepDeg;
+    gripperWrite(gripper2, clawCur);
+  }
+}
+bool gripperAtTarget() { return liftCur == liftTarget && clawCur == clawTarget; }
+
+void gripperReady() { liftTarget = liftForward; clawTarget = gripOpen; }   // = step 1
 void pickupArm(bool on) {
   if (pickupState > 1) return;        // a pick-up is running: let it finish
   pickupState = on ? 1 : 0;
@@ -119,12 +149,14 @@ void pickupArm(bool on) {
 void pickupStep(uint8_t step) {   // 1..4
   pickupState = step + 1;
   pickupStepAt = runMillis();
-  gripperWrite(gripper1, step <= 2 ? liftForward : liftBack);
-  gripperWrite(gripper2, (step == 1 || step == 4) ? gripOpen : gripClosed);
-  Serial.print("# pickup step "); Serial.println(step);
+  liftTarget = step <= 2 ? liftForward : liftBack;
+  clawTarget = (step == 1 || step == 4) ? gripOpen : gripClosed;
+  Serial.print("# pickup step "); Serial.print(step);
+  Serial.print(" (lift "); Serial.print(liftTarget);
+  Serial.print(", claw "); Serial.print(clawTarget); Serial.println(")");
   applyMotors();     // lock / unlock the wheels right away
 }
-bool pickupLocksWheels() { return pickupState == 2 || pickupState == 3; }
+bool pickupLocksWheels() { return pickupState >= 2; }
 
 // speed > 0: pin1 LOW, PWM on pin2. speed < 0: the other way round.
 // Which of these is "forward" is set by LEFT/RIGHT_MOTOR_REVERSED.
@@ -240,7 +272,7 @@ extern int turn90Ticks;
 const uint16_t EEPROM_MAGIC = 0x7E54;   // change when SavedThresholds changes
 
 // Pick-up settings, tuned on the dashboard ("Save on robot", W command)
-const uint16_t PICKUP_MAGIC = 0x9C01;
+const uint16_t PICKUP_MAGIC = 0x9C07;
 const int PICKUP_EEPROM_ADDR = 128;    // after SavedThresholds
 struct SavedPickup {
   uint16_t magic;
@@ -731,7 +763,13 @@ void mazeRun() {
 
   readSensors();
 
-  if (gripperNeedsReady) { gripperReady(); gripperNeedsReady = false; }   // arm forward + claw open
+  if (gripperNeedsReady) {
+    Serial.print("# maze started (pattern "); printPattern(); Serial.println(")");
+    gripperReady();
+    gripperNeedsReady = false;
+  }   // arm forward + claw open
+
+  if (pickupLocksWheels()) { stopMotors(); return; }
 
   bool deadEndAhead = isDeadEnd(path[pathIndex + 1]);
   sideLineCount = sideLineSeen() ? sideLineCount + 1 : 0;
@@ -795,6 +833,7 @@ void motorTest() {
 // MODE_LINE_TEST: follow the line, turn LEFT at every corner/junction
 void testLineFollow() {
   readSensors();
+  if (pickupLocksWheels()) { stopMotors(); return; }
   sideLineCount = sideLineSeen() ? sideLineCount + 1 : 0;
 
   if (sideLineCount >= SIDE_LINE_READINGS && runMillis() > ignoreSideLinesUntil) {
@@ -976,7 +1015,9 @@ void runCommand(char* cmd) {
     case 'h': turn90Ticks = constrain(a, 1, 5000); sendConfig();
               Serial.print("# 90 degree turn = "); Serial.print(turn90Ticks); Serial.println(" ticks"); break;
     case 'c': if (a == 1 || a == 2) {                        // c <servo 1|2> <angle> gripper, may be <0 / >180
-                gripperWrite(a == 1 ? gripper1 : gripper2, constrain(b, -90, 270));
+                int ang = constrain(b, -90, 270);
+                if (a == 1) { liftCur = liftTarget = ang; gripperWrite(gripper1, ang); }
+                else        { clawCur = clawTarget = ang; gripperWrite(gripper2, ang); }
               }
               break;
     case 'y': pickupTriggerMm = constrain(b, 10, SONAR_MAX_MM);          // y <0|1> <mm> <ms> auto pick-up
@@ -1031,7 +1072,8 @@ void pickupCheck() {
   static unsigned int seen = 0;
   static uint8_t hits = 0;
   bool mazeWatching = mode == MODE_MAZE && pickupState == 0 && !goingHome && itemsCarried < ITEMS_TO_RESCUE;
-  if (!(pickupState == 1 || mazeWatching) || sonarReadings == seen) return;
+  if (!(pickupState == 1 || mazeWatching)) { hits = 0; return; }
+  if (sonarReadings == seen) return;
   seen = sonarReadings;
   // two readings in a row, so one noisy echo doesn't trigger it
   hits = (frontDistanceMm >= 0 && frontDistanceMm <= pickupTriggerMm) ? hits + 1 : 0;
@@ -1046,11 +1088,24 @@ void pickupCheck() {
 
 // Steps the running pick-up along (from debugService, so also inside long moves)
 void pickupService() {
-  if (pickupState >= 2 && runMillis() - pickupStepAt >= (unsigned long)pickupStepMs) {
+  gripperRampService();
+  if (pickupState < 2) return;
+  if (!gripperAtTarget()) { pickupStepAt = runMillis(); return; }   // wait until servo finishes ramping
+  unsigned long holdMs = (pickupState == 2) ? 150
+                       : (pickupState == 3 || pickupState == 4) ? (unsigned long)pickupStepMs + 500
+                       : (pickupState == 6) ? 200
+                       : (unsigned long)pickupStepMs;
+  if (runMillis() - pickupStepAt >= holdMs) {
     if (pickupState < 5) pickupStep(pickupState);       // state n = step n-1, so this is the next step
-    else {
-      pickupState = 0; Serial.println("# pickup done");
-      if (mode == MODE_MAZE && itemsCarried < ITEMS_TO_RESCUE) gripperReady();   // ready for the next one
+    else if (pickupState == 5) {
+      pickupState = 6;
+      pickupStepAt = runMillis();
+      gripperReady();                                   // smoothly return arm to forward (0), claw stays open (50)
+      Serial.println("# pickup return arm");
+    } else {
+      pickupState = 0;
+      Serial.println("# pickup done");
+      applyMotors();                                    // unlock wheels now that arm is back down
     }
   }
 }
@@ -1101,8 +1156,7 @@ void setup() {
   pinMode(SONAR_ECHO_PIN, INPUT);
   if (sonarUsesInterrupt) attachInterrupt(digitalPinToInterrupt(SONAR_ECHO_PIN), echoChange, CHANGE);
   stopMotors();
-  gripperWrite(gripper1, GRIPPER_SERVO1_START);   // set the angle first, so attach() doesn't jump to 90
-  gripperWrite(gripper2, GRIPPER_SERVO2_START);
+  gripperSetImmediate(GRIPPER_SERVO1_START, GRIPPER_SERVO2_START);   // set the angle first, so attach() doesn't jump to 90
   gripper1.attach(GRIPPER_SERVO1_PIN, GRIPPER_PULSE_MIN, GRIPPER_PULSE_MAX);   // limits only; angles use gripperWrite()
   gripper2.attach(GRIPPER_SERVO2_PIN, GRIPPER_PULSE_MIN, GRIPPER_PULSE_MAX);
 

@@ -456,7 +456,7 @@ for (const s of [1, 2]) {
 
 // the four points; old per-servo "open/closed" saves seed the claw angles
 const oldPos = JSON.parse(localStorage.getItem('gripPos') || '{}');
-const gp = Object.assign({ open: oldPos[2]?.open ?? 50, closed: oldPos[2]?.closed ?? 5, fwd: 0, range: 100 },
+const gp = Object.assign({ open: oldPos[2]?.open ?? 50, closed: oldPos[2]?.closed ?? 28, fwd: 0, range: 100 },
                          JSON.parse(localStorage.getItem('gripPoints') || '{}'));
 const gpInputs = { open: 'gpOpen', closed: 'gpClosed', fwd: 'gpFwd', range: 'gpRange' };
 const gBack = () => Math.max(-20, Math.min(200, gp.fwd + gp.range));
@@ -525,7 +525,7 @@ $('gCopy').onclick = () => {
 renderGrip();
 
 // auto pick-up: the robot watches the sonar and runs the steps itself (y / Y commands)
-let pkMm = +(localStorage.getItem('pickupMm') || 60), pkState = 0;
+let pkMm = +(localStorage.getItem('pickupMm') || 70), pkState = 0;
 $('pkMm').value = pkMm;
 const sendPoints = () => send(`Y ${gp.open} ${gp.closed} ${gp.fwd} ${gBack()}`);
 const sendPickup = on => send(`y ${on ? 1 : 0} ${pkMm} ${+$('gDelay').value || 700}`);
@@ -544,13 +544,13 @@ $('pkMm').onchange = e => {
 $('gDelay').addEventListener('change', () => { if (pkState === 1) sendPickup(true); });
 function updatePickup(st) {
   const maze = t && t.mode === 0;
-  const label = st > 1 ? `step ${st - 1} / 4` : st === 1 ? 'armed, watching' : maze ? 'maze: watching' : 'off';
+  const label = st === 6 ? 'returning arm' : st > 1 ? `step ${st - 1} / 4` : st === 1 ? 'armed, watching' : maze ? 'maze: watching' : 'off';
   if (st === pkState && $('pkState').textContent === label) return;
   pkState = st;
   $('pkState').textContent = label;
   $('pkState').className = 'pill' + (st === 1 || (maze && st === 0) ? ' ok' : st > 1 ? ' paused' : '');
   $('pkArm').innerHTML = st === 0 ? 'Arm <kbd>G</kbd>' : 'Disarm <kbd>G</kbd>';
-  if (st > 1) { gStep = st - 2; renderGrip(); }
+  if (st > 1) { gStep = st === 6 ? 0 : st - 2; renderGrip(); }
 }
 
 // ---------------------------------------------------------------- front distance

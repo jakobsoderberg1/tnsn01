@@ -33,8 +33,8 @@ const int SENSOR_PINS[8] = {A8, A9, A5, A4, A3, A2, A1, A0};
 // Power them from their own 5V supply with GND shared with the Arduino.
 #define GRIPPER_SERVO1_PIN   10
 #define GRIPPER_SERVO2_PIN    4
-#define GRIPPER_SERVO1_START 90   // angle at power-on. Check the mechanism can reach it before attaching!
-#define GRIPPER_SERVO2_START 90
+#define GRIPPER_SERVO1_START  0   // angle at power-on (arm forward). Check the mechanism can reach it before attaching!
+#define GRIPPER_SERVO2_START 50   // angle at power-on (claw open)
 // Hard pulse limits in microseconds. Angles keep the standard scale (0 deg = 544 us,
 // 180 deg = 2400 us, ~10.3 us per degree), so these allow about -14 to +212 deg.
 // Widen carefully: past the servo's internal stop it stalls and gets hot.
@@ -43,12 +43,12 @@ const int SENSOR_PINS[8] = {A8, A9, A5, A4, A3, A2, A1, A0};
 
 // Pick-up angles (the dashboard's "Copy for config.h" gives these) and the
 // auto pick-up test in manual mode: stop when the sonar sees a piece this close,
-// then run the 4 steps with PICKUP_STEP_MS between them. The dashboard overrides these live.
+// then run the pick-up steps with PICKUP_STEP_MS between them. The dashboard overrides these live.
 #define GRIP_CLAW_OPEN      50
-#define GRIP_CLAW_CLOSED     5
+#define GRIP_CLAW_CLOSED    28
 #define GRIP_LIFT_FORWARD    0
 #define GRIP_LIFT_BACK     100
-#define PICKUP_TRIGGER_MM   60
+#define PICKUP_TRIGGER_MM   70
 #define PICKUP_STEP_MS     600
 
 
@@ -72,14 +72,14 @@ const int SENSOR_PINS[8] = {A8, A9, A5, A4, A3, A2, A1, A0};
 // ======================= LINE SENSORS =======================
 // A sensor sees black when BLACK_DIRECTION * (reading - THRESHOLD) > 15
 // Measured: wood ~120-390, line ~850. Can be tuned live on the dashboard and saved there.
-const int THRESHOLD[8]       = {600, 600, 700, 600, 600, 700, 600, 750};
+const int THRESHOLD[8]       = {300, 300, 300, 300, 300, 300, 300, 300};
 const int BLACK_DIRECTION[8] = {  1,   1,   1,   1,   1,   1,   1,   1};
 #define SENSOR_DOUBLE_READ false  // read each sensor twice, keep the 2nd. Measured: no help here; toggle on the dashboard
 
 
 // ======================= SPEED & STEERING =======================
-#define DRIVE_SPEED     90    // line following
-#define TURN_SPEED     120    // first part of a turn (leaving the old line)
+#define DRIVE_SPEED     95    // line following
+#define TURN_SPEED     125    // first part of a turn (leaving the old line)
 #define SEARCH_SPEED    90    // end of a turn, while looking for the next line
 
 #define KP           0.02     // steering per unit of line error (error is -2500..+2500)
