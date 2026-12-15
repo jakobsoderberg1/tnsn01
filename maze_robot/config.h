@@ -33,7 +33,7 @@ const int SENSOR_PINS[8] = {A8, A9, A5, A4, A3, A2, A1, A0};
 // Power them from their own 5V supply with GND shared with the Arduino.
 #define GRIPPER_SERVO1_PIN   10
 #define GRIPPER_SERVO2_PIN    4
-#define GRIPPER_SERVO1_START  0   // angle at power-on (arm forward). Check the mechanism can reach it before attaching!
+#define GRIPPER_SERVO1_START 90   // angle at power-on (arm up at 90 deg). Check the mechanism can reach it before attaching!
 #define GRIPPER_SERVO2_START 50   // angle at power-on (claw open)
 // Hard pulse limits in microseconds. Angles keep the standard scale (0 deg = 544 us,
 // 180 deg = 2400 us, ~10.3 us per degree), so these allow about -14 to +212 deg.
@@ -47,9 +47,15 @@ const int SENSOR_PINS[8] = {A8, A9, A5, A4, A3, A2, A1, A0};
 #define GRIP_CLAW_OPEN      50
 #define GRIP_CLAW_CLOSED    28
 #define GRIP_LIFT_FORWARD    0
+#define GRIP_LIFT_PUSH      50    // arm angle to swing down to after releasing, before pushing back
+#define GRIP_LIFT_DRIVE     70    // arm angle while driving (raised to 90 deg)
+#define GRIP_LIFT_HOLD      40    // arm angle while holding the last piece out of the maze (claw closed)
 #define GRIP_LIFT_BACK     100
-#define PICKUP_TRIGGER_MM   70
+#define GRIP_LIFT_PUSH_BACK 110   // arm angle when pushing the released piece down
+#define PICKUP_TRIGGER_MM   82
 #define PICKUP_STEP_MS     600
+#define PICKUP_JOLT_SPEED  255    // fast forward burst after pushing piece down (0..255)
+#define PICKUP_JOLT_MS     180    // duration of the fast forward burst (ms)
 
 
 // Wheel encoders (DFRobot FIT0458: 120:1 gearbox, 960 ticks per wheel turn on channel A).
@@ -72,24 +78,26 @@ const int SENSOR_PINS[8] = {A8, A9, A5, A4, A3, A2, A1, A0};
 // ======================= LINE SENSORS =======================
 // A sensor sees black when BLACK_DIRECTION * (reading - THRESHOLD) > 15
 // Measured: wood ~120-390, line ~850. Can be tuned live on the dashboard and saved there.
-const int THRESHOLD[8]       = {300, 300, 300, 300, 300, 300, 300, 300};
+const int THRESHOLD[8]       = {250, 250, 250, 250, 250, 250, 250, 350};
 const int BLACK_DIRECTION[8] = {  1,   1,   1,   1,   1,   1,   1,   1};
 #define SENSOR_DOUBLE_READ false  // read each sensor twice, keep the 2nd. Measured: no help here; toggle on the dashboard
 
 
 // ======================= SPEED & STEERING =======================
-#define DRIVE_SPEED     95    // line following
-#define TURN_SPEED     125    // first part of a turn (leaving the old line)
-#define SEARCH_SPEED    90    // end of a turn, while looking for the next line
+#define DRIVE_SPEED      95    // line following (base speed)
+#define GAP_SPEED        74    // slower speed when approaching/crossing a gap (no line)
+#define TURN_SPEED      116    // first part of a turn (leaving the old line)
+#define SEARCH_SPEED     88    // end of a turn, while looking for the next line
+#define FINAL_SPEED_BOOST 10   // extra PWM added to drive/gap/turn/search after grabbing the final item
 
-#define KP           0.02     // steering per unit of line error (error is -2500..+2500)
-#define KD           0.00     // damping: steering per unit of error change
+#define KP           0.015    // steering per unit of line error (error is -2500..+2500)
+#define KD           0.18     // damping: steering per unit of error change
 
 #define LOOP_MS              3     // control loop period
 #define SIDE_LINE_READINGS   3     // side line must be seen this many readings in a row
-#define LINE_LOST_MS       60   // line must be gone this long (ms) before the robot reacts; shorter = glitch. Adjustable on the dashboard
+#define LINE_LOST_MS       140   // line must be gone this long (ms) before the robot reacts; shorter = glitch. Adjustable on the dashboard
 
-#define MAX_STEER  40   // largest speed difference added/removed per wheel
+#define MAX_STEER  36   // largest speed difference added/removed per wheel
 
 
 // ======================= NODES & TURNS =======================

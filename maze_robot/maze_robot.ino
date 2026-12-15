@@ -67,6 +67,7 @@ unsigned long runMillis() {
 }
 
 void debugService();   // defined in the DEBUG LINK section
+void sendConfig();
 void nodeEvent();
 
 // delay() that keeps the dashboard alive and respects pause / slow motion
@@ -96,15 +97,17 @@ int gripperAngle(Servo& s) {
 }
 
 // Auto pick-up: when the sonar sees a piece within pickupTriggerMm the robot stops and runs
-//   1 open, forward (settle)  2 close, forward  3 closed, lift to back
-//   4 release at back         5 return arm to forward (open)
-// with pickupStepMs between steps. Wheels stay stopped for the entire sequence.
-// pickupState: 0 off, 1 armed (watching), 2..5 = doing step 1..4, 6 = returning arm
+//   1 open, forward (lower arm)  2 close, forward  3 closed, lift to back
+//   4 release at back            5 swing down to 50 deg  6 push back to push-back angle
+//   7 return arm to driving angle (open)                 8 fast forward jolt
+// On the last piece (itemsCarried >= ITEMS_TO_RESCUE), skips steps 3-8: lifts to GRIP_LIFT_HOLD
+// with the claw closed and drives straight out of the maze.
+// pickupState: 0 off, 1 armed (watching), 2..5 = step 1..4, 6 = swing down, 7 = push back, 8 = returning arm, 9 = jolt forward, 10 = lift & hold last item
 uint8_t pickupState = 0;
 int pickupTriggerMm = PICKUP_TRIGGER_MM;
 int pickupStepMs = PICKUP_STEP_MS;
 int gripOpen = GRIP_CLAW_OPEN, gripClosed = GRIP_CLAW_CLOSED;
-int liftForward = GRIP_LIFT_FORWARD, liftBack = GRIP_LIFT_BACK;
+int liftForward = GRIP_LIFT_FORWARD, liftPush = GRIP_LIFT_PUSH, liftDrive = GRIP_LIFT_DRIVE, liftHold = GRIP_LIFT_HOLD, liftBack = GRIP_LIFT_BACK, liftPushBack = GRIP_LIFT_PUSH_BACK;
 unsigned long pickupStepAt = 0;       // robot time: pause / slow motion apply
 bool gripperNeedsReady = true;        // maze: move to the ready position before driving
 unsigned long runMillis();
@@ -140,7 +143,7 @@ void gripperRampService() {
 }
 bool gripperAtTarget() { return liftCur == liftTarget && clawCur == clawTarget; }
 
-void gripperReady() { liftTarget = liftForward; clawTarget = gripOpen; }   // = step 1
+void gripperReady() { liftTarget = liftDrive; clawTarget = gripOpen; }   // arm up (90 deg) + claw open while driving
 void pickupArm(bool on) {
   if (pickupState > 1) return;        // a pick-up is running: let it finish
   pickupState = on ? 1 : 0;
@@ -157,6 +160,7 @@ void pickupStep(uint8_t step) {   // 1..4
   applyMotors();     // lock / unlock the wheels right away
 }
 bool pickupLocksWheels() { return pickupState >= 2; }
+bool pickupJolting()     { return pickupState == 9; }
 
 // speed > 0: pin1 LOW, PWM on pin2. speed < 0: the other way round.
 // Which of these is "forward" is set by LEFT/RIGHT_MOTOR_REVERSED.
@@ -231,11 +235,21 @@ int requestedLeft = 0, requestedRight = 0;   // what the program asks for
 int outputLeft = 0, outputRight = 0;         // what the motors actually get
 
 bool pickupLocksWheels();
+bool pickupJolting();
 void applyMotors() {
-  bool hold = (paused && pausable()) || pickupLocksWheels();   // pick-up steps 1-2: stand still
+  bool pausedHold = paused && pausable();
   int scale = pausable() ? speedScale : 100;
-  outputLeft  = hold ? 0 : (long)requestedLeft  * scale / 100;
-  outputRight = hold ? 0 : (long)requestedRight * scale / 100;
+  if (pausedHold) {
+    outputLeft = outputRight = 0;
+  } else if (pickupJolting()) {
+    int jolt = (long)PICKUP_JOLT_SPEED * scale / 100;
+    outputLeft = outputRight = jolt;
+  } else if (pickupLocksWheels()) {
+    outputLeft = outputRight = 0;
+  } else {
+    outputLeft  = (long)requestedLeft  * scale / 100;
+    outputRight = (long)requestedRight * scale / 100;
+  }
   if (outputLeft)  leftDir  = outputLeft  > 0 ? 1 : -1;
   if (outputRight) rightDir = outputRight > 0 ? 1 : -1;
   // outputLeft/Right stay "positive = forward"; only the pins get flipped
@@ -271,24 +285,27 @@ extern int cornerForwardMm;
 extern int turn90Ticks;
 const uint16_t EEPROM_MAGIC = 0x7E54;   // change when SavedThresholds changes
 
-// Pick-up settings, tuned on the dashboard ("Save on robot", W command)
-const uint16_t PICKUP_MAGIC = 0x9C07;
+// Pick-up settings, tuned on the dashboard ("Save on robot", W command).
+// Saved values are only used while PICKUP_TRIGGER_MM in config.h is unchanged,
+// so editing config.h always wins over old saved values.
+const uint16_t PICKUP_MAGIC = 0x9C08;
 const int PICKUP_EEPROM_ADDR = 128;    // after SavedThresholds
 struct SavedPickup {
   uint16_t magic;
+  int configTriggerMm;
   int open, closed, forward, back, triggerMm, stepMs;
 };
 bool loadPickup() {
   SavedPickup p;
   EEPROM.get(PICKUP_EEPROM_ADDR, p);
-  if (p.magic != PICKUP_MAGIC) return false;
+  if (p.magic != PICKUP_MAGIC || p.configTriggerMm != PICKUP_TRIGGER_MM) return false;
   gripOpen = p.open; gripClosed = p.closed; liftForward = p.forward; liftBack = p.back;
   pickupTriggerMm = constrain(p.triggerMm, 10, SONAR_MAX_MM);
   pickupStepMs = constrain(p.stepMs, 50, 5000);
   return true;
 }
 void savePickup() {
-  SavedPickup p = { PICKUP_MAGIC, gripOpen, gripClosed, liftForward, liftBack, pickupTriggerMm, pickupStepMs };
+  SavedPickup p = { PICKUP_MAGIC, PICKUP_TRIGGER_MM, gripOpen, gripClosed, liftForward, liftBack, pickupTriggerMm, pickupStepMs };
   EEPROM.put(PICKUP_EEPROM_ADDR, p);
 }
 
@@ -397,8 +414,15 @@ void printPattern() {
   for (int i = 0; i < 8; i++) Serial.print(black[i] ? "1" : "0");
 }
 
-// One step of PD line following
-void followLine() {
+extern int itemsCarried;
+int speedBoost()  { return itemsCarried >= ITEMS_TO_RESCUE ? FINAL_SPEED_BOOST : 0; }
+int driveSpeed()  { return constrain(DRIVE_SPEED  + speedBoost(), 0, 255); }
+int gapSpeed()    { return constrain(GAP_SPEED    + speedBoost(), 0, 255); }
+int turnSpeed()   { return constrain(TURN_SPEED   + speedBoost(), 0, 255); }
+int searchSpeed() { return constrain(SEARCH_SPEED + speedBoost(), 0, 255); }
+
+// One step of PD line following at a chosen base speed
+void followLineAt(int base) {
   int error = lineError();
 
   // The error jumps in steps when the line moves to the next sensor. Smooth
@@ -410,10 +434,11 @@ void followLine() {
   int correction = KP * error + KD * smoothChange;
   correction = constrain(correction, -MAX_STEER, MAX_STEER);   // never steer too hard
   lastCorrection = correction;
-  int leftSpeed  = DRIVE_SPEED + correction;
-  int rightSpeed = DRIVE_SPEED - correction;
+  int leftSpeed  = base + correction;
+  int rightSpeed = base - correction;
   drive(leftSpeed, rightSpeed);
 }
+void followLine() { followLineAt(driveSpeed()); }
 
 // Turn on the spot until the next line is under the middle sensors
 void spinUntilLine(bool turnLeft) {
@@ -421,14 +446,16 @@ void spinUntilLine(bool turnLeft) {
 
   // Fast part: get off the line we are standing on. Spin at least
   // MIN_SPIN_MS, and keep going until the middle sensors are off the line.
-  drive(-side * TURN_SPEED, side * TURN_SPEED);
+  int tSpd = turnSpeed();
+  drive(-side * tSpd, side * tSpd);
   waitMs(MIN_SPIN_MS);
   unsigned long leaveStart = runMillis();
   do { debugService(); readSensors(); }
   while (lineCentred() && runMillis() - leaveStart < 1000 && !abortRequested);
 
   // Slower part: look for the next line so we don't spin past it
-  drive(-side * SEARCH_SPEED, side * SEARCH_SPEED);
+  int sSpd = searchSpeed();
+  drive(-side * sSpd, side * sSpd);
   unsigned long start = runMillis();
   bool found = false;
   while (runMillis() - start < 3000 && !abortRequested) {
@@ -476,7 +503,8 @@ bool moveTicks(int leftSpeed, int rightSpeed, long ticks, int slowSpeed) {
 
 // Spin slowly up to maxTicks per wheel until the middle sensors see the line
 bool spinSearch(bool turnLeft, long maxTicks) {
-  int speed = turnLeft ? SEARCH_SPEED : -SEARCH_SPEED;
+  int sSpd = searchSpeed();
+  int speed = turnLeft ? sSpd : -sSpd;
   long left0 = leftCount();
   unsigned long start = runMillis();
   drive(-speed, speed);
@@ -494,9 +522,10 @@ bool spinSearch(bool turnLeft, long maxTicks) {
 // 'snap', nudge a little either way until the middle sensors are on the line
 // (corrects wheel slip). If the encoders fail, fall back to turning by
 // sensors: spin past 'fallbackLines' lines.
-void turnQuarters(bool turnLeft, int quarters, bool snap, int fallbackLines) {
-  int speed = turnLeft ? TURN_SPEED : -TURN_SPEED;   // left turn: left wheel back, right wheel forward
-  bool ok = moveTicks(-speed, speed, (long)turn90Ticks * quarters, SEARCH_SPEED);
+void turnQuarters(bool turnLeft, int quarters, bool snap, int fallbackLines, bool slowTurn) {
+  int tSpd = slowTurn ? searchSpeed() : turnSpeed();
+  int speed = turnLeft ? tSpd : -tSpd;   // left turn: left wheel back, right wheel forward
+  bool ok = moveTicks(-speed, speed, (long)turn90Ticks * quarters, searchSpeed());
   if (!ok) {
     for (int i = 0; i < fallbackLines && !abortRequested; i++) spinUntilLine(turnLeft);
   } else if (snap) {
@@ -525,7 +554,8 @@ bool driveStraight(long mm, bool stopAtLine) {
       if (seen >= 2) { lastError = lastLineError = lastCorrection = 0; return true; }
     }
     int correction = constrain((dl - dr) * 3, -30, 30);
-    drive(DRIVE_SPEED - correction, DRIVE_SPEED + correction);
+    int base = gapSpeed();
+    drive(base - correction, base + correction);
     if (dl + dr != lastSum) { lastSum = dl + dr; lastProgress = runMillis(); }
     else if (runMillis() - lastProgress > 250) {
       Serial.println("# encoders not counting - check wiring");
@@ -620,7 +650,8 @@ unsigned long ignoreSideLinesUntil = 0; // right after a node, don't count it tw
 // The sensors are in front of the wheels. Drive on so the wheels, which
 // the robot spins around, stop on the node.
 void driveOntoNode() {
-  moveTicks(DRIVE_SPEED, DRIVE_SPEED, (long)(cornerForwardMm * TICKS_PER_MM), DRIVE_SPEED);
+  int spd = driveSpeed();
+  moveTicks(spd, spd, (long)(cornerForwardMm * TICKS_PER_MM), spd);
 }
 
 bool gapCrossed = false;   // the gap on the current edge is already behind us
@@ -690,12 +721,12 @@ void nodeReached(bool deadEnd) {
     if (deadEnd || blind) stopMotors(); // already in place
     else                  driveOntoNode();
 
-    if (turnType == 1) turnQuarters(false, 1, !blind, blind ? 0 : 1);   // right
-    if (turnType == 3) turnQuarters(true, 1, !blind, blind ? 0 : 1);    // left
+    if (turnType == 1) turnQuarters(false, 1, !blind, blind ? 0 : 1, blind);   // right
+    if (turnType == 3) turnQuarters(true, 1, !blind, blind ? 0 : 1, blind);    // left
     if (turnType == 2) {                                  // turn around (left way round)
       // Only used if the encoders fail: spin past the left branch first
       uint8_t leftSide = (arriving + 3) % 4;
-      turnQuarters(true, 2, !blind, hasLine(node, leftSide) ? 2 : 1);
+      turnQuarters(true, 2, !blind, hasLine(node, leftSide) ? 2 : 1, blind);
     }
   }
   leaveNode();
@@ -755,6 +786,7 @@ void resetMaze() {
   ignoreSideLinesUntil = 0;
   lastError = lastLineError = lastCorrection = 0;
   statusLed(false);
+  if (telemetryOn) sendConfig();
 }
 
 // Runs every LOOP_MS
@@ -767,7 +799,7 @@ void mazeRun() {
     Serial.print("# maze started (pattern "); printPattern(); Serial.println(")");
     gripperReady();
     gripperNeedsReady = false;
-  }   // arm forward + claw open
+  }   // arm up (90 deg) + claw open
 
   if (pickupLocksWheels()) { stopMotors(); return; }
 
@@ -797,7 +829,12 @@ void mazeRun() {
   }
 
   pickupCheck();     // piece ahead: stop, grab, drive on (wheels free again from step 3)
-  followLine();
+  if (lineGone && gapAhead()) {
+    int spd = gapSpeed();
+    drive(spd, spd);   // line just vanished into a gap: keep straight instead of steering on stale error
+  } else {
+    followLineAt(gapAhead() ? gapSpeed() : driveSpeed());
+  }
 }
 
 
@@ -833,6 +870,10 @@ void motorTest() {
 // MODE_LINE_TEST: follow the line, turn LEFT at every corner/junction
 void testLineFollow() {
   readSensors();
+  if (gripperNeedsReady) {
+    gripperReady();
+    gripperNeedsReady = false;
+  }
   if (pickupLocksWheels()) { stopMotors(); return; }
   sideLineCount = sideLineSeen() ? sideLineCount + 1 : 0;
 
@@ -841,7 +882,7 @@ void testLineFollow() {
     Serial.print(left ? "corner LEFT  " : "corner RIGHT ");  printPattern();  Serial.println();
     nodeEvent();
     driveOntoNode();
-    turnQuarters(left, 1, true, 1);
+    turnQuarters(left, 1, true, 1, false);
     leaveNode();
     return;
   }
@@ -899,9 +940,9 @@ void sendConfig() {
   Serial.print("C");
   for (int i = 0; i < 8; i++) { Serial.print(' '); Serial.print(threshold[i]); }
   for (int i = 0; i < 8; i++) { Serial.print(' '); Serial.print(BLACK_DIRECTION[i]); }
-  Serial.print(' '); Serial.print(DRIVE_SPEED);
-  Serial.print(' '); Serial.print(TURN_SPEED);
-  Serial.print(' '); Serial.print(SEARCH_SPEED);
+  Serial.print(' '); Serial.print(driveSpeed());
+  Serial.print(' '); Serial.print(turnSpeed());
+  Serial.print(' '); Serial.print(searchSpeed());
   for (int i = 0; i < 8; i++) { Serial.print(' '); Serial.print(THRESHOLD[i]); }   // config.h defaults
   Serial.print(' '); Serial.print(lineLostMs);
   Serial.print(' '); Serial.print(cornerForwardMm);
@@ -1081,7 +1122,10 @@ void pickupCheck() {
     hits = 0;
     manualLeft = manualRight = 0; stopMotors();
     Serial.print("# piece at "); Serial.print(frontDistanceMm); Serial.println(" mm");
-    if (mode == MODE_MAZE) { itemsCarried++; Serial.print("Item "); Serial.println(itemsCarried); }
+    itemsCarried++;
+    Serial.print("Item "); Serial.print(itemsCarried);
+    Serial.print(" (speed "); Serial.print(driveSpeed()); Serial.println(")");
+    if (telemetryOn) sendConfig();
     pickupStep(1);
   }
 }
@@ -1092,20 +1136,46 @@ void pickupService() {
   if (pickupState < 2) return;
   if (!gripperAtTarget()) { pickupStepAt = runMillis(); return; }   // wait until servo finishes ramping
   unsigned long holdMs = (pickupState == 2) ? 150
-                       : (pickupState == 3 || pickupState == 4) ? (unsigned long)pickupStepMs + 500
-                       : (pickupState == 6) ? 200
+                       : (pickupState == 3) ? 300
+                       : (pickupState == 6 || pickupState == 10) ? 150
+                       : (pickupState == 7) ? 100
+                       : (pickupState == 8) ? 50
+                       : (pickupState == 9) ? (unsigned long)PICKUP_JOLT_MS
                        : (unsigned long)pickupStepMs;
   if (runMillis() - pickupStepAt >= holdMs) {
-    if (pickupState < 5) pickupStep(pickupState);       // state n = step n-1, so this is the next step
+    if (pickupState == 3 && itemsCarried >= ITEMS_TO_RESCUE) {
+      pickupState = 10;
+      pickupStepAt = runMillis();
+      liftTarget = liftHold;                            // lift off floor and keep holding the last piece
+      clawTarget = gripClosed;
+      Serial.println("# pickup hold last item, leaving maze");
+    } else if (pickupState < 5) pickupStep(pickupState);       // state n = step n-1, so this is the next step
     else if (pickupState == 5) {
       pickupState = 6;
       pickupStepAt = runMillis();
-      gripperReady();                                   // smoothly return arm to forward (0), claw stays open (50)
+      liftTarget = liftPush;                            // swing down to 50 deg, claw stays open
+      clawTarget = gripOpen;
+      Serial.println("# pickup swing down");
+    } else if (pickupState == 6) {
+      pickupState = 7;
+      pickupStepAt = runMillis();
+      liftTarget = liftPushBack;                        // swing back to push the piece down
+      clawTarget = gripOpen;
+      Serial.println("# pickup push down");
+    } else if (pickupState == 7) {
+      pickupState = 8;
+      pickupStepAt = runMillis();
+      gripperReady();                                   // smoothly return arm to driving angle, claw stays open
       Serial.println("# pickup return arm");
+    } else if (pickupState == 8) {
+      pickupState = 9;
+      pickupStepAt = runMillis();
+      Serial.println("# pickup jolt");
+      applyMotors();                                    // quick fast forward burst to settle piece into bin
     } else {
       pickupState = 0;
       Serial.println("# pickup done");
-      applyMotors();                                    // unlock wheels now that arm is back down
+      applyMotors();                                    // hand wheels back to normal driving
     }
   }
 }
@@ -1196,12 +1266,13 @@ void loop() {
   // Test moves from the dashboard (calibrating the encoders)
   if (testQuarters) {
     int q = testQuarters; testQuarters = 0;
-    turnQuarters(q > 0, abs(q), false, 0);      // no snap: shows the raw encoder angle
+    turnQuarters(q > 0, abs(q), false, 0, false);      // no snap: shows the raw encoder angle
     return;
   }
   if (testForwardMm) {
     int mm = testForwardMm; testForwardMm = 0;
-    moveTicks(DRIVE_SPEED, DRIVE_SPEED, (long)(mm * TICKS_PER_MM), DRIVE_SPEED);
+    int spd = driveSpeed();
+    moveTicks(spd, spd, (long)(mm * TICKS_PER_MM), spd);
     return;
   }
 

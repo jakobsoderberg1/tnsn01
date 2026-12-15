@@ -259,7 +259,7 @@
       <span class="pill" id="pkState">off</span>
       <button id="pkSave" title="keep angles, trigger distance and ms per step on the robot (for runs without the dashboard)">Save on robot</button>
     </div>
-    <div class="hint" style="margin-top:0">Arm puts the arm forward with the claw open. Drive with <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> (manual) or run Line test; when the sonar sees something within the trigger distance (2 pings in a row) the robot stops and runs steps 1-4, using "ms per step" above. The wheels are locked during steps 1-2 and free again from step 3 (lift): in line test it then follows the line on by itself. It only watches while driving or following a straight line, not during turns. The log shows the distance it fired at. Arming is one pick-up at a time.<br><b>Maze route</b> always watches (no arming) until it carries ITEMS_TO_RESCUE, and goes back to the ready position after each one. Connecting sends these settings to the robot; <b>Save on robot</b> keeps them for runs without the dashboard.</div>
+    <div class="hint" style="margin-top:0">Arm raises the arm to 90° with the claw open. Drive with <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> (manual) or run Line test; when the sonar sees something within the trigger distance (2 pings in a row) the robot stops and runs steps 1-4 (lowering to forward first), using "ms per step" above. The wheels are locked for the entire sequence and free again once the arm returns to 90°. It only watches while driving or following a straight line, not during turns. The log shows the distance it fired at. Arming is one pick-up at a time.<br><b>Maze route</b> always watches (no arming) until it carries ITEMS_TO_RESCUE, and returns the arm to 90° after each one. Connecting sends these settings to the robot; <b>Save on robot</b> keeps them for runs without the dashboard.</div>
     <div class="hint">Tune with the sliders, take an angle with <b>← servo</b> or type it. Click a step (or Prev / Next) to move there. Changing a number re-sends the current step, so you can fine-tune in place. Range is signed: negative swings the other way. Stored in this browser.</div>
   </section>
 
@@ -525,12 +525,12 @@ $('gCopy').onclick = () => {
 renderGrip();
 
 // auto pick-up: the robot watches the sonar and runs the steps itself (y / Y commands)
-let pkMm = +(localStorage.getItem('pickupMm') || 70), pkState = 0;
+let pkMm = +(localStorage.getItem('pickupMm') || 82), pkState = 0;
 $('pkMm').value = pkMm;
 const sendPoints = () => send(`Y ${gp.open} ${gp.closed} ${gp.fwd} ${gBack()}`);
 const sendPickup = on => send(`y ${on ? 1 : 0} ${pkMm} ${+$('gDelay').value || 700}`);
 function armPickup(on) {
-  if (on) { stopPlay(); sendPoints(); gStep = 0; renderGrip(); }
+  if (on) { stopPlay(); sendPoints(); gStep = -1; renderGrip(); }
   sendPickup(on);
   log(on ? `> auto pick-up armed, trigger ${pkMm} mm` : '> auto pick-up off', 'me');
 }
@@ -544,13 +544,20 @@ $('pkMm').onchange = e => {
 $('gDelay').addEventListener('change', () => { if (pkState === 1) sendPickup(true); });
 function updatePickup(st) {
   const maze = t && t.mode === 0;
-  const label = st === 6 ? 'returning arm' : st > 1 ? `step ${st - 1} / 4` : st === 1 ? 'armed, watching' : maze ? 'maze: watching' : 'off';
+  const label = st === 10 ? 'holding last piece'
+              : st === 9 ? 'jolting forward'
+              : st === 8 ? 'returning arm'
+              : st === 7 ? 'pushing piece'
+              : st === 6 ? 'swinging down'
+              : st > 1 ? `step ${st - 1} / 4`
+              : st === 1 ? 'armed, watching'
+              : maze ? 'maze: watching' : 'off';
   if (st === pkState && $('pkState').textContent === label) return;
   pkState = st;
   $('pkState').textContent = label;
   $('pkState').className = 'pill' + (st === 1 || (maze && st === 0) ? ' ok' : st > 1 ? ' paused' : '');
   $('pkArm').innerHTML = st === 0 ? 'Arm <kbd>G</kbd>' : 'Disarm <kbd>G</kbd>';
-  if (st > 1) { gStep = st === 6 ? 0 : st - 2; renderGrip(); }
+  if (st > 1) { gStep = st >= 6 ? -1 : st - 2; renderGrip(); }
 }
 
 // ---------------------------------------------------------------- front distance
